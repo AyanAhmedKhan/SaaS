@@ -6,7 +6,7 @@ if (!process.env.geminiapi) {
 
 const genAI = new GoogleGenerativeAI(process.env.geminiapi || '');
 
-const DEFAULT_SYSTEM = `You are EduYantra AI, an intelligent school management assistant for Indian schools.
+const DEFAULT_SYSTEM = `You are Orbital AI, an intelligent school management assistant for Indian schools.
 Be concise, use bullet points. Respond in the user's language.`;
 
 /**

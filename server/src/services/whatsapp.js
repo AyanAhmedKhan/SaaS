@@ -1,5 +1,5 @@
 /**
- * WhatsApp Service — Twilio-based WhatsApp messaging for EduYantra
+ * WhatsApp Service — Twilio-based WhatsApp messaging for Orbital Career Institute
  *
  * Environment variables required:
  *   TWILIO_ACCOUNT_SID   — Twilio Account SID
@@ -76,7 +76,7 @@ const APP_URL = () => process.env.APP_URL || 'http://localhost:5173';
 // ——— Password reset via WhatsApp ———
 export async function sendPasswordResetWhatsApp({ to, name, resetToken }) {
   const resetUrl = `${APP_URL()}/reset-password?token=${resetToken}`;
-  const body = `🔐 *EduYantra Password Reset*\n\nHi ${name || 'there'},\nWe received a request to reset your password.\n\nClick here to reset: ${resetUrl}\n\n⏰ This link expires in 1 hour.\n\nIf you didn't request this, please ignore this message.`;
+  const body = `🔐 *Orbital Career Institute Password Reset*\n\nHi ${name || 'there'},\nWe received a request to reset your password.\n\nClick here to reset: ${resetUrl}\n\n⏰ This link expires in 1 hour.\n\nIf you didn't request this, please ignore this message.`;
 
   return sendWhatsApp({ to, body });
 }
@@ -84,7 +84,7 @@ export async function sendPasswordResetWhatsApp({ to, name, resetToken }) {
 // ——— Attendance alert ———
 export async function sendAttendanceWhatsApp({ to, parentName, studentName, date, status }) {
   const emoji = status === 'absent' ? '🔴' : '🟢';
-  const body = `${emoji} *Attendance Alert — EduYantra*\n\nDear ${parentName || 'Parent'},\n${studentName} was marked *${status}* on ${date}.\n\nView details: ${APP_URL()}/attendance`;
+  const body = `${emoji} *Attendance Alert — Orbital Career Institute*\n\nDear ${parentName || 'Parent'},\n${studentName} was marked *${status}* on ${date}.\n\nView details: ${APP_URL()}/attendance`;
 
   return sendWhatsApp({ to, body });
 }
@@ -92,7 +92,7 @@ export async function sendAttendanceWhatsApp({ to, parentName, studentName, date
 // ——— Notice alert ———
 export async function sendNoticeWhatsApp({ to, name, noticeTitle, priority }) {
   const emoji = priority === 'urgent' || priority === 'high' ? '🚨' : priority === 'medium' ? '⚠️' : 'ℹ️';
-  const body = `${emoji} *New Notice — EduYantra*\n\nHi ${name || 'there'},\n*${noticeTitle}* (Priority: ${priority || 'normal'})\n\nView: ${APP_URL()}/notices`;
+  const body = `${emoji} *New Notice — Orbital Career Institute*\n\nHi ${name || 'there'},\n*${noticeTitle}* (Priority: ${priority || 'normal'})\n\nView: ${APP_URL()}/notices`;
 
   return sendWhatsApp({ to, body });
 }
@@ -100,7 +100,7 @@ export async function sendNoticeWhatsApp({ to, name, noticeTitle, priority }) {
 // ——— Exam result alert ———
 export async function sendExamResultWhatsApp({ to, parentName, studentName, examName, marks, total }) {
   const pct = Math.round((marks / total) * 100);
-  const body = `📝 *Exam Result — EduYantra*\n\nDear ${parentName || 'Parent'},\n${studentName} scored *${marks}/${total} (${pct}%)* in *${examName}*.\n\nView full report: ${APP_URL()}/reports`;
+  const body = `📝 *Exam Result — Orbital Career Institute*\n\nDear ${parentName || 'Parent'},\n${studentName} scored *${marks}/${total} (${pct}%)* in *${examName}*.\n\nView full report: ${APP_URL()}/reports`;
 
   return sendWhatsApp({ to, body });
 }

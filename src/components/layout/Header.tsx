@@ -16,6 +16,10 @@ import {
 import { getNotices } from "@/lib/api";
 import { useAuth } from "@/contexts/AuthContext";
 import type { Notice } from "@/types";
+import { BRAND } from "@/lib/brand";
+
+// Pages the accounts login can open (see App.tsx routes)
+const ACCOUNTANT_PAGES = new Set(["/fees", "/students", "/notices", "/settings"]);
 
 const pageNames: Record<string, string> = {
   '/dashboard': 'Dashboard',
@@ -107,7 +111,7 @@ export function Header() {
 
   // Filter results for search
   const searchResults = searchQuery.trim().length > 0
-    ? searchablePages.filter(page => {
+    ? searchablePages.filter(page => !isRole('accountant') || ACCOUNTANT_PAGES.has(page.path)).filter(page => {
       const q = searchQuery.toLowerCase();
       return (
         page.name.toLowerCase().includes(q) ||
@@ -156,7 +160,7 @@ export function Header() {
 
       {/* Breadcrumb */}
       <div className="hidden sm:flex items-center gap-1.5 text-sm">
-        <span className="text-muted-foreground/60 font-medium">EduYantra</span>
+        <span className="text-muted-foreground/60 font-medium">{BRAND.shortName}</span>
         <ChevronRight className="h-3.5 w-3.5 text-muted-foreground/40" />
         <span className="text-foreground font-semibold">{pageName}</span>
       </div>

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { ShieldCheck, ArrowLeft, User, Lock, Eye, EyeOff, Loader2, BookOpen, Crown, School, Building2 } from "lucide-react";
+import { ShieldCheck, ArrowLeft, User, Lock, Eye, EyeOff, Loader2, BookOpen, Crown, School, Building2, Wallet } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -8,6 +8,7 @@ import { useAuth } from "@/contexts/AuthContext";
 import { UserRole } from "@/types";
 import { cn } from "@/lib/utils";
 import { toast } from "sonner";
+import { BrandWordmark } from "@/components/BrandWordmark";
 
 interface StaffLoginProps {
   onBack: () => void;
@@ -17,6 +18,7 @@ const staffRoles = [
   { id: 'super_admin' as UserRole, label: 'Super Admin', icon: Crown, color: 'from-red-500 to-rose-600' },
   { id: 'institute_admin' as UserRole, label: 'Admin', icon: School, color: 'from-violet-500 to-purple-600' },
   { id: 'faculty' as UserRole, label: 'Faculty', icon: BookOpen, color: 'from-blue-500 to-indigo-600' },
+  { id: 'accountant' as UserRole, label: 'Accounts', icon: Wallet, color: 'from-amber-500 to-orange-600' },
 ];
 
 export default function StaffLogin({ onBack }: StaffLoginProps) {
@@ -76,10 +78,7 @@ export default function StaffLogin({ onBack }: StaffLoginProps) {
             <ArrowLeft className="h-5 w-5 text-muted-foreground" />
           </button>
           <div className="flex-1 flex items-center justify-center gap-2 pr-9">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-violet-500 to-purple-500 shadow-lg shadow-violet-500/25">
-              <ShieldCheck className="h-5 w-5 text-white" />
-            </div>
-            <span className="text-lg font-bold text-foreground tracking-tight">EduYantra</span>
+            <BrandWordmark className="h-8" />
           </div>
         </div>
       </div>
@@ -132,7 +131,7 @@ export default function StaffLogin({ onBack }: StaffLoginProps) {
                     <Input
                       id="instituteCode"
                       type="text"
-                      placeholder="e.g. SPRING01"
+                      placeholder="Enter your institute code"
                       value={instituteCode}
                       onChange={(e) => setInstituteCode(e.target.value.toUpperCase())}
                       className="pl-10 h-12 rounded-xl border-border/50 focus:border-violet-400 transition-all duration-200 uppercase tracking-wider"

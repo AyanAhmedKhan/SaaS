@@ -13,6 +13,7 @@ import { changePasswordApi, getNotificationPreferences, updateNotificationPrefer
 import { useToast } from "@/hooks/use-toast";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { SettingsPermissions } from "@/components/settings/SettingsPermissions";
+import { AccountantLogins } from "@/components/settings/AccountantLogins";
 import {
     Settings as SettingsIcon, Lock, Bell, User, Shield, LogOut,
     Eye, EyeOff, CheckCircle2, Loader2, Smartphone, Mail, GraduationCap,
@@ -138,6 +139,14 @@ export default function Settings() {
                                 className="relative h-10 rounded-none border-b-2 border-b-transparent bg-transparent px-4 pb-3 pt-2 font-medium text-muted-foreground shadow-none transition-none data-[state=active]:border-b-primary data-[state=active]:text-foreground data-[state=active]:shadow-none"
                             >
                                 Faculty Powers
+                            </TabsTrigger>
+                        )}
+                        {user?.role === 'institute_admin' && (
+                            <TabsTrigger
+                                value="accounts"
+                                className="relative h-10 rounded-none border-b-2 border-b-transparent bg-transparent px-4 pb-3 pt-2 font-medium text-muted-foreground shadow-none transition-none data-[state=active]:border-b-primary data-[state=active]:text-foreground data-[state=active]:shadow-none"
+                            >
+                                Accounts Logins
                             </TabsTrigger>
                         )}
                     </TabsList>
@@ -359,6 +368,13 @@ export default function Settings() {
                     {user?.role === 'institute_admin' && (
                         <TabsContent value="permissions" className="m-0 mt-4 space-y-4">
                             <SettingsPermissions />
+                        </TabsContent>
+                    )}
+
+                    {/* ──── ACCOUNTS LOGINS TAB ──── */}
+                    {user?.role === 'institute_admin' && (
+                        <TabsContent value="accounts" className="m-0 mt-4 space-y-4">
+                            <AccountantLogins />
                         </TabsContent>
                     )}
 

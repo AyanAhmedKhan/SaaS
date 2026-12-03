@@ -1,6 +1,6 @@
 {
-  "name": "EduYantra",
-  "short_name": "EY",
+  "name": "Orbital Career Institute",
+  "short_name": "Orbital",
   "icons": [
     {
       "src": "/web-app-manifest-192x192.png",
@@ -15,7 +15,7 @@
       "purpose": "maskable"
     }
   ],
-  "theme_color": "#ffffff",
+  "theme_color": "#021229",
   "background_color": "#ffffff",
   "display": "standalone"
 }

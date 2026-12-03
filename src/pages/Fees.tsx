@@ -36,7 +36,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import {
-  getFeePayments, getClasses, getStudents, getFeeStructures,
+  getFeePayments, getClasses, getStudents, getFeeStructures, getFeeSummary, getStudentFees,
   recordFeePayment, updateFeePayment, deleteFeePayment,
   createFeeStructure, updateFeeStructure, deleteFeeStructure
 } from "@/lib/api";
@@ -166,7 +166,9 @@ export default function Fees() {
   const isSuperAdmin = isRole('super_admin');
   const isStudent = isRole('student');
   const isParent = isRole('parent');
-  const canCreate = isRole('super_admin', 'institute_admin');
+  // Accounts staff can record and edit; deleting fee records stays with the admin
+  const canRecord = isRole('super_admin', 'institute_admin', 'accountant');
+  const canDelete = isRole('super_admin', 'institute_admin');
   const isStudentView = isStudent || isParent;
 
   const [selectedInstituteId, setSelectedInstituteId] = useState<string | null>(() => {
@@ -312,7 +314,7 @@ export default function Fees() {
       setStudentFeesLoading(true);
       const res = await getStudentFees(val);
       if (res.success && res.data) {
-        setFormStructures((res.data.fees as StudentFeeDues[]) || []);
+        setFormStructures((res.data.feeBreakdown as StudentFeeDues[]) || []);
       }
     } catch (e) {
       console.error(e);
@@ -375,7 +377,7 @@ export default function Fees() {
       try {
         setStudentFeesLoading(true);
         const res = await getStudentFees(fee.student_id);
-        if (res.success && res.data) setFormStructures((res.data.fees as StudentFeeDues[]) || []);
+        if (res.success && res.data) setFormStructures((res.data.feeBreakdown as StudentFeeDues[]) || []);
       } catch (e) {
         console.error(e);
       } finally {
@@ -563,13 +565,13 @@ export default function Fees() {
             )}
             {!isStudentView && (!isSuperAdmin || selectedInstituteId) && (
               <>
-                {activeTab === "payments" && canCreate && (
+                {activeTab === "payments" && canRecord && (
                   <Button onClick={openCreateModal} className="shrink-0 h-12 px-6 rounded-2xl bg-gradient-to-r from-primary to-indigo-600 hover:from-primary/90 hover:to-indigo-600/90 shadow-lg shadow-primary/30 transition-transform active:scale-95 group">
                     <Plus className="h-5 w-5 mr-2 group-hover:rotate-90 transition-transform duration-300" />
                     <span className="font-bold tracking-wide">Record Payment</span>
                   </Button>
                 )}
-                {activeTab === "structures" && canCreate && (
+                {activeTab === "structures" && canRecord && (
                   <Button onClick={openCreateStructureModal} className="shrink-0 h-12 px-6 rounded-2xl bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-600/90 hover:to-indigo-600/90 shadow-lg shadow-purple-600/30 transition-transform active:scale-95 group">
                     <Plus className="h-5 w-5 mr-2 group-hover:rotate-90 transition-transform duration-300" />
                     <span className="font-bold tracking-wide">New Structure</span>
@@ -911,25 +913,25 @@ export default function Fees() {
                                       >
                                         Details
                                       </Button>
-                                      {canCreate && (
-                                        <>
-                                          <Button
-                                            variant="ghost"
-                                            size="icon"
-                                            onClick={(e) => { e.stopPropagation(); openEditModal(fee); }}
-                                            className="h-8 w-8 rounded-lg hover:bg-blue-100 hover:text-blue-700 text-muted-foreground transition-colors"
-                                          >
-                                            <Edit3 className="h-4 w-4" />
-                                          </Button>
-                                          <Button
-                                            variant="ghost"
-                                            size="icon"
-                                            onClick={(e) => { e.stopPropagation(); handleDelete(fee.id); }}
-                                            className="h-8 w-8 rounded-lg hover:bg-red-100 hover:text-red-700 text-muted-foreground transition-colors"
-                                          >
-                                            <Trash2 className="h-4 w-4" />
-                                          </Button>
-                                        </>
+                                      {canRecord && (
+                                        <Button
+                                          variant="ghost"
+                                          size="icon"
+                                          onClick={(e) => { e.stopPropagation(); openEditModal(fee); }}
+                                          className="h-8 w-8 rounded-lg hover:bg-blue-100 hover:text-blue-700 text-muted-foreground transition-colors"
+                                        >
+                                          <Edit3 className="h-4 w-4" />
+                                        </Button>
+                                      )}
+                                      {canDelete && (
+                                        <Button
+                                          variant="ghost"
+                                          size="icon"
+                                          onClick={(e) => { e.stopPropagation(); handleDelete(fee.id); }}
+                                          className="h-8 w-8 rounded-lg hover:bg-red-100 hover:text-red-700 text-muted-foreground transition-colors"
+                                        >
+                                          <Trash2 className="h-4 w-4" />
+                                        </Button>
                                       )}
                                     </div>
                                   </TableCell>
@@ -954,7 +956,7 @@ export default function Fees() {
                               There are currently no fee records matching your criteria. Try adjusting your filters or create a new entry.
                             </p>
                           </div>
-                          {canCreate && (
+                          {canRecord && (
                             <Button onClick={openCreateModal} className="rounded-xl shadow-lg shadow-primary/20" variant="secondary">
                               <Plus className="h-4 w-4 mr-2" /> Record First Payment
                             </Button>
@@ -1058,15 +1060,15 @@ export default function Fees() {
                                 </TableCell>
                                 <TableCell className="text-right px-6 py-4">
                                   <div className="flex items-center justify-end gap-2 relative z-10">
-                                    {canCreate && (
-                                      <>
-                                        <Button variant="ghost" size="icon" onClick={() => openEditStructureModal(st)} className="h-8 w-8 rounded-lg hover:bg-blue-100 hover:text-blue-700 text-muted-foreground transition-colors">
-                                          <Edit3 className="h-4 w-4" />
-                                        </Button>
-                                        <Button variant="ghost" size="icon" onClick={() => handleDeleteStructure(st.id)} className="h-8 w-8 rounded-lg hover:bg-red-100 hover:text-red-700 text-muted-foreground transition-colors">
-                                          <Trash2 className="h-4 w-4" />
-                                        </Button>
-                                      </>
+                                    {canRecord && (
+                                      <Button variant="ghost" size="icon" onClick={() => openEditStructureModal(st)} className="h-8 w-8 rounded-lg hover:bg-blue-100 hover:text-blue-700 text-muted-foreground transition-colors">
+                                        <Edit3 className="h-4 w-4" />
+                                      </Button>
+                                    )}
+                                    {canDelete && (
+                                      <Button variant="ghost" size="icon" onClick={() => handleDeleteStructure(st.id)} className="h-8 w-8 rounded-lg hover:bg-red-100 hover:text-red-700 text-muted-foreground transition-colors">
+                                        <Trash2 className="h-4 w-4" />
+                                      </Button>
                                     )}
                                   </div>
                                 </TableCell>
@@ -1091,7 +1093,7 @@ export default function Fees() {
                             Create standard fee structures like Tuition, Transport, or Exam fees to easily assign them to classes and streamline collections.
                           </p>
                         </div>
-                        {canCreate && (
+                        {canRecord && (
                           <Button onClick={openCreateStructureModal} className="rounded-xl shadow-lg shadow-purple-600/20 bg-purple-600 hover:bg-purple-700">
                             <Plus className="h-4 w-4 mr-2" /> Define First Structure
                           </Button>

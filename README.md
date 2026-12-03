@@ -1,4 +1,4 @@
-# EduYantra — School Management System
+# Orbital Career Institute — Student & Staff Portal
 
 A modern, full-stack school management platform built with React + Express.js.
 
@@ -13,6 +13,7 @@ Class Teacher	priya.sharma@springfield.edu	SPRING01
 Subject Teacher	sunita.verma@springfield.edu	SPRING01
 Student	arjun@springfield.edu	SPRING01
 Parent	ramesh.sharma@gmail.com	SPRING01
+Accounts	(created by the institute admin in Settings → Accounts Logins)	institute code
 
 ## Quick Start
 

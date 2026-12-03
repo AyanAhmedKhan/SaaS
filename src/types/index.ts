@@ -1,5 +1,5 @@
 // ── Role Types ──
-export type UserRole = 'super_admin' | 'institute_admin' | 'faculty' | 'student' | 'parent';
+export type UserRole = 'super_admin' | 'institute_admin' | 'faculty' | 'student' | 'parent' | 'accountant';
 
 // ── Core Entities ──
 export interface User {

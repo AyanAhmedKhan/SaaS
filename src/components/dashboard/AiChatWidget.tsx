@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import { aiChat, type AiMessage } from '@/lib/api';
 import { useAuth } from '@/contexts/AuthContext';
+import { BRAND } from '@/lib/brand';
 
 // Simple markdown-to-JSX renderer (headers, bullets, bold only)
 function SimpleMarkdown({ text }: { text: string }) {
@@ -59,7 +60,7 @@ interface RoleChatConfig {
 const ROLE_CHAT_CONFIG: Record<string, RoleChatConfig> = {
   student: {
     welcomeContent:
-      "Hi! I'm **EduYantra AI**, your personal study assistant.\n\nI can help you with:\n- Your attendance & performance overview\n- Assignment help & study tips\n- Upcoming exams & timetable\n- Fee payment queries\n\nWhat would you like to know?",
+      `Hi! I'm **${BRAND.aiName}**, your personal study assistant.\n\nI can help you with:\n- Your attendance & performance overview\n- Assignment help & study tips\n- Upcoming exams & timetable\n- Fee payment queries\n\nWhat would you like to know?`,
     quickPrompts: [
       'How is my attendance this month?',
       'Tips to prepare for exams',
@@ -71,7 +72,7 @@ const ROLE_CHAT_CONFIG: Record<string, RoleChatConfig> = {
   },
   parent: {
     welcomeContent:
-      "Hi! I'm **EduYantra AI**, your school communication assistant.\n\nI can help you with:\n- Your child's attendance & grades\n- Fee payment status & dues\n- School events & notices\n- Tips to support your child's learning\n\nHow can I help you today?",
+      `Hi! I'm **${BRAND.aiName}**, your school communication assistant.\n\nI can help you with:\n- Your child's attendance & grades\n- Fee payment status & dues\n- School events & notices\n- Tips to support your child's learning\n\nHow can I help you today?`,
     quickPrompts: [
       "How is my child's attendance?",
       'Any pending fee payments?',
@@ -83,7 +84,7 @@ const ROLE_CHAT_CONFIG: Record<string, RoleChatConfig> = {
   },
   faculty: {
     welcomeContent:
-      "Hi! I'm **EduYantra AI**, your teaching assistant.\n\nI can help you with:\n- Class performance analysis\n- Student attendance tracking\n- Grading & exam tips\n- Parent communication advice\n\nWhat do you need help with?",
+      `Hi! I'm **${BRAND.aiName}**, your teaching assistant.\n\nI can help you with:\n- Class performance analysis\n- Student attendance tracking\n- Grading & exam tips\n- Parent communication advice\n\nWhat do you need help with?`,
     quickPrompts: [
       'Which students have low attendance?',
       'Tips for effective grading',
@@ -95,7 +96,7 @@ const ROLE_CHAT_CONFIG: Record<string, RoleChatConfig> = {
   },
   institute_admin: {
     welcomeContent:
-      "Hi! I'm **EduYantra AI**, your school management assistant.\n\nI can help you with:\n- Institute analytics & reports\n- Fee collection tracking\n- Attendance patterns across classes\n- Staff & academic planning\n\nHow can I help you today?",
+      `Hi! I'm **${BRAND.aiName}**, your school management assistant.\n\nI can help you with:\n- Institute analytics & reports\n- Fee collection tracking\n- Attendance patterns across classes\n- Staff & academic planning\n\nHow can I help you today?`,
     quickPrompts: [
       'How can I improve attendance?',
       'Fee collection summary',
@@ -107,7 +108,7 @@ const ROLE_CHAT_CONFIG: Record<string, RoleChatConfig> = {
   },
   super_admin: {
     welcomeContent:
-      "Hi! I'm **EduYantra AI**, your platform management assistant.\n\nI can help you with:\n- Multi-institute oversight\n- Platform analytics & trends\n- Plan & billing management\n- Onboarding new institutes\n\nWhat do you need?",
+      `Hi! I'm **${BRAND.aiName}**, your platform management assistant.\n\nI can help you with:\n- Multi-institute oversight\n- Platform analytics & trends\n- Plan & billing management\n- Onboarding new institutes\n\nWhat do you need?`,
     quickPrompts: [
       'Platform-wide analytics overview',
       'Institute onboarding checklist',
@@ -236,7 +237,7 @@ export function AiChatWidget() {
                   <Sparkles className="h-4 w-4" />
                 </div>
                 <div>
-                  <p className="text-sm font-semibold leading-none">EduYantra AI</p>
+                  <p className="text-sm font-semibold leading-none">{BRAND.aiName}</p>
                   <p className="text-xs opacity-75 mt-0.5">{config.headerSubtitle}</p>
                 </div>
               </div>
@@ -389,7 +390,7 @@ export function AiChatWidget() {
         )}
         style={{ width: '52px', height: '52px' }}
         whileTap={{ scale: 0.92 }}
-        title="EduYantra AI"
+        title={BRAND.aiName}
       >
         <AnimatePresence mode="wait" initial={false}>
           {open ? (

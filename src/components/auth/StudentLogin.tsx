@@ -7,6 +7,7 @@ import { Label } from "@/components/ui/label";
 import { useAuth } from "@/contexts/AuthContext";
 import { cn } from "@/lib/utils";
 import { toast } from "sonner";
+import { BrandWordmark } from "@/components/BrandWordmark";
 
 interface StudentLoginProps {
   onBack: () => void;
@@ -71,10 +72,7 @@ export default function StudentLogin({ onBack }: StudentLoginProps) {
             <ArrowLeft className="h-5 w-5 text-muted-foreground" />
           </button>
           <div className="flex-1 flex items-center justify-center gap-2 pr-9">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-blue-500 to-cyan-500 shadow-lg shadow-blue-500/25">
-              <GraduationCap className="h-5 w-5 text-white" />
-            </div>
-            <span className="text-lg font-bold text-foreground">EduYantra</span>
+            <BrandWordmark className="h-8" />
           </div>
         </div>
       </div>
@@ -134,7 +132,7 @@ export default function StudentLogin({ onBack }: StudentLoginProps) {
                     <Input
                       id="instituteCode"
                       type="text"
-                      placeholder="e.g. SPRING01"
+                      placeholder="Enter your institute code"
                       value={instituteCode}
                       onChange={(e) => setInstituteCode(e.target.value.toUpperCase())}
                       className="pl-10 h-12 rounded-xl uppercase tracking-wider"

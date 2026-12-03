@@ -41,6 +41,27 @@ export function generateRefreshToken(user) {
     }
 }
 
+// The accounts-section login ('accountant') may only reach fee endpoints, the
+// read-only lists the Fees page needs, notices, and its own account. Many GET
+// routes are not role-restricted, so this allowlist is what keeps academic
+// data (attendance, exams, reports, AI) out of reach for this role.
+const ACCOUNTANT_ACCESS = [
+    { methods: null, pattern: /^\/api\/auth(\/|$)/ },
+    { methods: null, pattern: /^\/api\/fees(\/|$)/ },
+    { methods: null, pattern: /^\/api\/notifications(\/|$)/ },
+    { methods: ['GET'], pattern: /^\/api\/students\/?$/ },
+    { methods: ['GET'], pattern: /^\/api\/classes\/?$/ },
+    { methods: ['GET'], pattern: /^\/api\/academic-years(\/current)?\/?$/ },
+    { methods: ['GET'], pattern: /^\/api\/reports\/fee-summary\/?$/ },
+    { methods: ['GET'], pattern: /^\/api\/notices(\/[^/]+)?\/?$/ },
+];
+
+export function isAccountantAllowed(method, path) {
+    return ACCOUNTANT_ACCESS.some(rule =>
+        rule.pattern.test(path) && (!rule.methods || rule.methods.includes(method))
+    );
+}
+
 // Verify JWT token middleware — attaches user + institute context
 export function authenticate(req, res, next) {
     try {
@@ -52,6 +73,13 @@ export function authenticate(req, res, next) {
 
         const token = authHeader.split(' ')[1];
         const decoded = jwt.verify(token, JWT_SECRET);
+
+        if (decoded.role === 'accountant') {
+            const path = req.originalUrl.split('?')[0];
+            if (!isAccountantAllowed(req.method, path)) {
+                throw new AppError('Access denied. The accounts login can only use fee features.', 403);
+            }
+        }
 
         req.user = decoded;
         // Attach institute_id for easy tenant scoping in all routes

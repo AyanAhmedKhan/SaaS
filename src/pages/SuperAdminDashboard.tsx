@@ -11,7 +11,6 @@ import {
   CheckCircle2,
   ChevronRight,
   Clock,
-  CreditCard,
   DollarSign,
   GraduationCap,
   Layers,
@@ -611,14 +610,6 @@ export default function SuperAdminDashboard() {
                 >
                   <Layers className="h-4 w-4 mr-3 text-blue-500" />
                   <span>Configure Plans</span>
-                </Button>
-                <Button 
-                  variant="outline" 
-                  className="w-full justify-start h-12 hover:bg-violet-500/5 hover:border-violet-500/30"
-                  onClick={() => navigate("/pricing")}
-                >
-                  <CreditCard className="h-4 w-4 mr-3 text-violet-500" />
-                  <span>View Pricing Page</span>
                 </Button>
                 <Button 
                   variant="outline" 
