@@ -34,7 +34,7 @@ export async function createSchema() {
         name TEXT NOT NULL,
         email TEXT NOT NULL,
         password_hash TEXT NOT NULL,
-        role TEXT NOT NULL CHECK(role IN ('super_admin','institute_admin','faculty','student','parent')),
+        role TEXT NOT NULL CHECK(role IN ('super_admin','institute_admin','faculty','student','parent','accountant')),
         avatar TEXT,
         phone TEXT,
         is_active BOOLEAN DEFAULT true,
@@ -194,15 +194,16 @@ export async function createSchema() {
       END $$;
     `);
 
-    // ── SAFE MIGRATION: rename legacy roles → 'faculty' ─────────────────
+    // ── SAFE MIGRATION: rename legacy roles → 'faculty', allow 'accountant' ──
     // This is a no-op on fresh DBs (no rows to update, constraint already correct).
-    // On upgraded DBs it migrates 'class_teacher'/'subject_teacher' → 'faculty'.
+    // On upgraded DBs it migrates 'class_teacher'/'subject_teacher' → 'faculty'
+    // and widens the role check so 'accountant' logins can be created.
     await query(`
       DO $$ BEGIN
         UPDATE users SET role = 'faculty' WHERE role IN ('class_teacher', 'subject_teacher');
         ALTER TABLE users DROP CONSTRAINT IF EXISTS users_role_check;
         ALTER TABLE users ADD CONSTRAINT users_role_check
-          CHECK (role IN ('super_admin','institute_admin','faculty','student','parent'));
+          CHECK (role IN ('super_admin','institute_admin','faculty','student','parent','accountant'));
       EXCEPTION WHEN others THEN
         NULL; -- Ignore on fresh schema (constraint already correct)
       END $$;

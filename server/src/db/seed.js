@@ -633,7 +633,7 @@ export async function seed() {
 
         // ── Notifications (sample of students) ──
         const notifMessages = [
-          { title: 'Welcome to EduYantra!', message: 'Your account has been set up successfully.', type: 'success' },
+          { title: 'Welcome to Orbital Career Institute!', message: 'Your account has been set up successfully.', type: 'success' },
           { title: 'Fee Payment Reminder', message: 'Tuition fee for this month is due on the 10th.', type: 'warning' },
           { title: 'Timetable Updated', message: 'Your class timetable has been revised. Please check.', type: 'info' },
           { title: 'Exam Schedule Published', message: 'Mid-term exam schedule has been published.', type: 'info' },

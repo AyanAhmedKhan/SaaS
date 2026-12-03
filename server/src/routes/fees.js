@@ -10,7 +10,7 @@ router.use(authenticate, requireInstitute);
 // ── Fee Structures ──
 
 // GET /api/fees/structures — list fee structures
-router.get('/structures', authorize('institute_admin', 'super_admin'), asyncHandler(async (req, res) => {
+router.get('/structures', authorize('institute_admin', 'super_admin', 'accountant'), asyncHandler(async (req, res) => {
   const instId = req.user.role === 'super_admin' ? req.query.institute_id : req.instituteId;
   const { class_id, academic_year_id, fee_type } = req.query;
   const params = [instId];
@@ -31,7 +31,7 @@ router.get('/structures', authorize('institute_admin', 'super_admin'), asyncHand
 }));
 
 // POST /api/fees/structures — create
-router.post('/structures', authorize('institute_admin', 'super_admin'), asyncHandler(async (req, res) => {
+router.post('/structures', authorize('institute_admin', 'super_admin', 'accountant'), asyncHandler(async (req, res) => {
   const instId = req.user.role === 'super_admin' ? req.body.institute_id : req.instituteId;
   const { name, class_id, academic_year_id, fee_type, amount, frequency, due_date, description, installments_allowed } = req.body;
   if (!fee_type || !amount || !name) throw new AppError('name, fee_type, amount required', 400);
@@ -57,7 +57,7 @@ router.post('/structures', authorize('institute_admin', 'super_admin'), asyncHan
 }));
 
 // PUT /api/fees/structures/:id — update
-router.put('/structures/:id', authorize('institute_admin', 'super_admin'), asyncHandler(async (req, res) => {
+router.put('/structures/:id', authorize('institute_admin', 'super_admin', 'accountant'), asyncHandler(async (req, res) => {
   const instId = req.user.role === 'super_admin' ? req.body.institute_id : req.instituteId;
   const existing = await query('SELECT id FROM fee_structures WHERE id=$1 AND institute_id=$2', [req.params.id, instId]);
   if (!existing.rows[0]) throw new AppError('Fee structure not found', 404);
@@ -144,7 +144,7 @@ router.get('/payments', asyncHandler(async (req, res) => {
 }));
 
 // POST /api/fees/payments — record a payment (manual cash/cheque/UPI)
-router.post('/payments', authorize('institute_admin', 'super_admin'), asyncHandler(async (req, res) => {
+router.post('/payments', authorize('institute_admin', 'super_admin', 'accountant'), asyncHandler(async (req, res) => {
   const instId = req.user.role === 'super_admin' ? req.body.institute_id : req.instituteId;
   const { student_id, fee_structure_id, paid_amount, payment_method, receipt_number, remarks, due_date, academic_year_id, status } = req.body;
   if (!student_id || !fee_structure_id || paid_amount === undefined) throw new AppError('student_id, fee_structure_id, paid_amount required', 400);
@@ -175,10 +175,11 @@ router.post('/payments', authorize('institute_admin', 'super_admin'), asyncHandl
 }));
 
 // PUT /api/fees/payments/:id — update a payment
-router.put('/payments/:id', authorize('institute_admin', 'super_admin'), asyncHandler(async (req, res) => {
+router.put('/payments/:id', authorize('institute_admin', 'super_admin', 'accountant'), asyncHandler(async (req, res) => {
   const instId = req.user.role === 'super_admin' ? req.body.institute_id : req.instituteId;
-  const existing = await query('SELECT id FROM fee_payments WHERE id=$1 AND institute_id=$2', [req.params.id, instId]);
+  const existing = await query('SELECT * FROM fee_payments WHERE id=$1 AND institute_id=$2', [req.params.id, instId]);
   if (!existing.rows[0]) throw new AppError('Fee payment not found', 404);
+  const before = existing.rows[0];
 
   const { paid_amount, payment_method, receipt_number, remarks, due_date, status } = req.body;
 
@@ -191,6 +192,8 @@ router.put('/payments/:id', authorize('institute_admin', 'super_admin'), asyncHa
   );
 
   const { rows } = await query('SELECT * FROM fee_payments WHERE id=$1', [req.params.id]);
+  const pick = (p) => ({ paid_amount: p.paid_amount, payment_method: p.payment_method, receipt_number: p.receipt_number, due_date: p.due_date, status: p.status });
+  await logAudit({ instituteId: instId, userId: req.user.id, action: 'update_payment', entityType: 'fee_payment', entityId: req.params.id, oldValues: pick(before), newValues: pick(rows[0]), req });
   res.json({ success: true, data: { payment: rows[0] } });
 }));
 
@@ -245,7 +248,7 @@ router.get('/student/:studentId', asyncHandler(async (req, res) => {
 }));
 
 // GET /api/fees/defaulters — list students with pending fees
-router.get('/defaulters', authorize('institute_admin', 'super_admin'), asyncHandler(async (req, res) => {
+router.get('/defaulters', authorize('institute_admin', 'super_admin', 'accountant'), asyncHandler(async (req, res) => {
   const instId = req.user.role === 'super_admin' ? req.query.institute_id : req.instituteId;
   const { class_id } = req.query;
   const params = [instId];

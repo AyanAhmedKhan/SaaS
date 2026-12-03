@@ -14,7 +14,6 @@ import {
   Award,
   DollarSign,
   Building2,
-  CreditCard,
   Layers,
   MessageCircle,
   BarChart3,
@@ -40,6 +39,8 @@ import {
 } from "@/components/ui/sidebar";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import type { UserRole } from "@/types";
+import { BRAND } from "@/lib/brand";
+import { BrandWordmark } from "@/components/BrandWordmark";
 
 interface MenuItem {
   title: string;
@@ -51,25 +52,26 @@ interface MenuItem {
 
 const ADMIN: UserRole[] = ['super_admin', 'institute_admin'];
 const STAFF: UserRole[] = ['super_admin', 'institute_admin', 'faculty'];
+// Everyone except the accounts login, which only sees fee-related pages
+const ACADEMIC: UserRole[] = ['super_admin', 'institute_admin', 'faculty', 'student', 'parent'];
 
 const menuItems: MenuItem[] = [
-  { title: "Dashboard", url: "/dashboard", icon: LayoutDashboard },
+  { title: "Dashboard", url: "/dashboard", icon: LayoutDashboard, roles: ACADEMIC },
   { title: "Academic Years", url: "/academic-years", icon: CalendarDays, roles: ADMIN },
   { title: "Classes", url: "/classes", icon: BookMarked, roles: ADMIN },
-  { title: "Students", url: "/students", icon: GraduationCap, roles: STAFF },
+  { title: "Students", url: "/students", icon: GraduationCap, roles: [...STAFF, 'accountant'] },
   { title: "Teachers", url: "/teachers", icon: Users, roles: ADMIN },
   { title: "Subjects", url: "/subjects", icon: Library, roles: ADMIN },
-  { title: "Attendance", url: "/attendance", icon: UserCheck },
-  { title: "Timetable", url: "/timetable", icon: CalendarDays },
-  { title: "Syllabus", url: "/syllabus", icon: BookOpen },
-  { title: "Assignments", url: "/assignments", icon: ClipboardList },
-  { title: "Exams", url: "/exams", icon: Award },
+  { title: "Attendance", url: "/attendance", icon: UserCheck, roles: ACADEMIC },
+  { title: "Timetable", url: "/timetable", icon: CalendarDays, roles: ACADEMIC },
+  { title: "Syllabus", url: "/syllabus", icon: BookOpen, roles: ACADEMIC },
+  { title: "Assignments", url: "/assignments", icon: ClipboardList, roles: ACADEMIC },
+  { title: "Exams", url: "/exams", icon: Award, roles: ACADEMIC },
   { title: "Reports", url: "/reports", icon: BarChart3, roles: [...STAFF, 'student'] },
   { title: "Notices", url: "/notices", icon: Bell },
-  { title: "Fees", url: "/fees", icon: DollarSign, roles: [...ADMIN, 'student', 'parent'] },
+  { title: "Fees", url: "/fees", icon: DollarSign, roles: [...ADMIN, 'student', 'parent', 'accountant'] },
   { title: "My Profile", url: "/profile", icon: User, roles: ['student'] },
   { title: "Institutes", url: "/institutes", icon: Building2, roles: ['super_admin'] },
-  { title: "Pricing Plans", url: "/pricing", icon: CreditCard, roles: ADMIN },
   { title: "Manage Plans", url: "/manage-plans", icon: Layers, roles: ['super_admin'] },
 ];
 
@@ -97,11 +99,12 @@ export function AppSidebar() {
         {/* Subtle glow effect in header */}
         <div className="absolute inset-0 bg-gradient-to-br from-white/5 to-transparent pointer-events-none" />
         <div className="relative flex items-center gap-3">
-          <img src="/logo.jpeg" alt="EduYantra logo" className="h-10 w-10 rounded-xl object-cover shadow-lg shadow-accent/30 transition-transform duration-200 hover:scale-105" />
-          {!collapsed && (
+          {collapsed ? (
+            <img src={BRAND.mark} alt={BRAND.name} className="h-10 w-10 rounded-xl shadow-lg shadow-black/30" />
+          ) : (
             <div className="flex flex-col animate-fade-in">
-              <span className="text-lg font-bold text-sidebar-foreground tracking-tight">EduYantra</span>
-              <span className="text-[11px] text-sidebar-foreground/60 font-medium">India's Smartest Platform</span>
+              <BrandWordmark inverted className="h-8 self-start" />
+              <span className="mt-1.5 text-[10px] uppercase tracking-[0.3em] text-sidebar-foreground/60 font-semibold">{BRAND.tagline}</span>
             </div>
           )}
         </div>

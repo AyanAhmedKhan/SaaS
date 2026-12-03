@@ -23,6 +23,9 @@ interface ApiResponse<T = unknown> {
   message?: string;
 }
 
+export const TOKEN_KEY = 'orbital_token';
+export const REFRESH_TOKEN_KEY = 'orbital_refresh_token';
+
 class ApiClient {
   private baseUrl: string;
 
@@ -32,7 +35,7 @@ class ApiClient {
 
   private getToken(): string | null {
     try {
-      return localStorage.getItem('eduyantra_token');
+      return localStorage.getItem(TOKEN_KEY);
     } catch (error) {
       console.error('[API] Failed to get token from storage:', error);
       return null;
@@ -41,7 +44,7 @@ class ApiClient {
 
   setToken(token: string): void {
     try {
-      localStorage.setItem('eduyantra_token', token);
+      localStorage.setItem(TOKEN_KEY, token);
     } catch (error) {
       console.error('[API] Failed to save token:', error);
     }
@@ -49,7 +52,7 @@ class ApiClient {
 
   setRefreshToken(token: string): void {
     try {
-      localStorage.setItem('eduyantra_refresh_token', token);
+      localStorage.setItem(REFRESH_TOKEN_KEY, token);
     } catch (error) {
       console.error('[API] Failed to save refresh token:', error);
     }
@@ -57,8 +60,8 @@ class ApiClient {
 
   clearToken(): void {
     try {
-      localStorage.removeItem('eduyantra_token');
-      localStorage.removeItem('eduyantra_refresh_token');
+      localStorage.removeItem(TOKEN_KEY);
+      localStorage.removeItem(REFRESH_TOKEN_KEY);
     } catch (error) {
       console.error('[API] Failed to clear token:', error);
     }
@@ -134,7 +137,7 @@ class ApiClient {
 
     this.refreshPromise = (async () => {
       try {
-        const refreshToken = localStorage.getItem('eduyantra_refresh_token');
+        const refreshToken = localStorage.getItem(REFRESH_TOKEN_KEY);
         if (!refreshToken) return false;
         const response = await fetch(`${this.baseUrl}/auth/refresh`, {
           method: 'POST',
@@ -698,11 +701,41 @@ export async function deleteFeePayment(id: string) {
 }
 
 export async function getStudentFees(studentId: string) {
-  return api.get<{ fees: unknown[]; payments: FeePayment[]; summary: unknown }>(`/fees/student/${studentId}`);
+  return api.get<{ student: unknown; feeBreakdown: unknown[]; payments: FeePayment[]; summary: { totalDue: number; totalPaid: number; totalFee: number } }>(`/fees/student/${studentId}`);
 }
 
 export async function getFeeDefaulters(params?: Record<string, string>) {
   return api.get<{ defaulters: unknown[] }>('/fees/defaulters', params);
+}
+
+// ═══════════════════════════════════════════
+// ACCOUNTS LOGINS API (institute admin manages accountant users)
+// ═══════════════════════════════════════════
+
+export interface AccountantUser {
+  id: string;
+  name: string;
+  email: string;
+  phone: string | null;
+  is_active: boolean;
+  last_login: string | null;
+  created_at: string;
+}
+
+export async function getAccountants() {
+  return api.get<{ accountants: AccountantUser[] }>('/accountants');
+}
+
+export async function createAccountant(data: { name: string; email: string; phone?: string; password: string }) {
+  return api.post<{ accountant: AccountantUser }>('/accountants', data);
+}
+
+export async function updateAccountant(id: string, data: { name?: string; phone?: string; is_active?: boolean }) {
+  return api.put<{ accountant: AccountantUser }>(`/accountants/${id}`, data);
+}
+
+export async function resetAccountantPassword(id: string, password: string) {
+  return api.post(`/accountants/${id}/reset-password`, { password });
 }
 
 // ═══════════════════════════════════════════
@@ -790,7 +823,7 @@ export async function getReportCard(studentId: string) {
 }
 
 export async function getFeeSummary() {
-  return api.get<{ summary: unknown }>('/reports/fee-summary');
+  return api.get<{ feeSummary: unknown[] }>('/reports/fee-summary');
 }
 
 

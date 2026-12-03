@@ -38,6 +38,7 @@ import { cn } from "@/lib/utils";
 import type { Exam, Class as ClassType, Institute } from "@/types";
 import { InstituteSelector } from "@/components/InstituteSelector";
 import StudentReports from "@/components/student/StudentReports";
+import { BRAND } from "@/lib/brand";
 
 /* ---------- tiny helpers ---------- */
 
@@ -862,14 +863,14 @@ export default function Reports() {
                                         trend: trend as PdfTrendRow[],
                                         classSummary: classSummary as PdfClassSummaryRow[],
                                         studentData,
-                                        instituteName: user?.institute?.name || 'EduYantra',
+                                        instituteName: user?.institute?.name || BRAND.name,
                                       });
                                     } else if (report.type === 'exam') {
                                       generateExamReportPDF({
                                         role,
                                         results: results as PdfResultRow[],
                                         studentData,
-                                        instituteName: user?.institute?.name || 'EduYantra',
+                                        instituteName: user?.institute?.name || BRAND.name,
                                       });
                                     } else if (report.type === 'subject') {
                                       generateSubjectReportPDF({
@@ -877,14 +878,14 @@ export default function Reports() {
                                         trend: trend as PdfTrendRow[],
                                         results: results as PdfResultRow[],
                                         studentData,
-                                        instituteName: user?.institute?.name || 'EduYantra',
+                                        instituteName: user?.institute?.name || BRAND.name,
                                       });
                                     } else if (report.type === 'fee') {
                                       const feeRes = await getFeeSummary();
                                       const feeSummary = (feeRes?.data as { feeSummary?: FeeSummaryRow[] })?.feeSummary || [];
                                       generateFeeSummaryPDF({
                                         feeSummary,
-                                        instituteName: user?.institute?.name || 'EduYantra',
+                                        instituteName: user?.institute?.name || BRAND.name,
                                       });
                                     }
                                   } catch (err) {

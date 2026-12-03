@@ -6,6 +6,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useAuth } from "@/contexts/AuthContext";
 import { toast } from "sonner";
+import { BrandWordmark } from "@/components/BrandWordmark";
 
 interface ParentLoginProps {
   onBack: () => void;
@@ -65,10 +66,7 @@ export default function ParentLogin({ onBack }: ParentLoginProps) {
             <ArrowLeft className="h-5 w-5 text-muted-foreground" />
           </button>
           <div className="flex-1 flex items-center justify-center gap-2 pr-9">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-emerald-500 to-teal-500 shadow-lg shadow-emerald-500/25">
-              <Users className="h-5 w-5 text-white" />
-            </div>
-            <span className="text-lg font-bold text-foreground">EduYantra</span>
+            <BrandWordmark className="h-8" />
           </div>
         </div>
       </div>
@@ -105,7 +103,7 @@ export default function ParentLogin({ onBack }: ParentLoginProps) {
                   <Input
                     id="instituteCode"
                     type="text"
-                    placeholder="e.g. SPRING01"
+                    placeholder="Enter your institute code"
                     value={instituteCode}
                     onChange={(e) => setInstituteCode(e.target.value.toUpperCase())}
                     className="pl-10 h-12 rounded-xl uppercase tracking-wider"
@@ -185,10 +183,6 @@ export default function ParentLogin({ onBack }: ParentLoginProps) {
             <div className="flex items-center gap-1">
               <ShieldCheck className="h-3.5 w-3.5" />
               <span>Secure</span>
-            </div>
-            <div className="flex items-center gap-1">
-              <span>•</span>
-              <span>Trusted by 500+ Schools</span>
             </div>
           </div>
 

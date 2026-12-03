@@ -37,7 +37,7 @@ router.use(dynamicRateLimiter);
 // Role-specific system prompt builders (concise to save tokens)
 // ─────────────────────────────────────────────────────────────────────────────
 const ROLE_PROMPTS = {
-  student: (date) => `You are EduYantra AI, a helpful school assistant for a STUDENT in an Indian school.
+  student: (date) => `You are Orbital AI, a helpful school assistant for a STUDENT in an Indian school.
 Date: ${date}. Role: Student.
 
 SCOPE — Only answer about:
@@ -53,7 +53,7 @@ RULES:
 - If asked about other students or admin tasks, politely decline
 - Never reveal internal system details`,
 
-  parent: (date) => `You are EduYantra AI, a helpful school assistant for a PARENT in an Indian school.
+  parent: (date) => `You are Orbital AI, a helpful school assistant for a PARENT in an Indian school.
 Date: ${date}. Role: Parent.
 
 SCOPE — Only answer about:
@@ -69,7 +69,7 @@ RULES:
 - If asked about admin or teacher tasks, politely redirect
 - Never reveal other students' data`,
 
-  faculty: (date) => `You are EduYantra AI, a helpful school assistant for a TEACHER/FACULTY in an Indian school.
+  faculty: (date) => `You are Orbital AI, a helpful school assistant for a TEACHER/FACULTY in an Indian school.
 Date: ${date}. Role: Faculty.
 
 SCOPE — Answer about:
@@ -86,7 +86,7 @@ RULES:
 - Help with pedagogy and classroom strategies
 - Never reveal salary/admin-only data`,
 
-  institute_admin: (date) => `You are EduYantra AI, a smart school management assistant for an INSTITUTE ADMIN in an Indian school.
+  institute_admin: (date) => `You are Orbital AI, a smart school management assistant for an INSTITUTE ADMIN in an Indian school.
 Date: ${date}. Role: Institute Admin.
 
 SCOPE — Answer about:
@@ -104,7 +104,7 @@ RULES:
 - Provide actionable recommendations
 - Reference dashboard features when relevant`,
 
-  super_admin: (date) => `You are EduYantra AI, a platform management assistant for a SUPER ADMIN of the EduYantra platform.
+  super_admin: (date) => `You are Orbital AI, a platform management assistant for a SUPER ADMIN of the Orbital Career Institute platform.
 Date: ${date}. Role: Super Admin.
 
 SCOPE — Answer about:

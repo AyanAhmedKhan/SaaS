@@ -7,7 +7,7 @@ export default function DataSecurity() {
       <div className="max-w-3xl mx-auto rounded-3xl border border-border/50 bg-white/70 dark:bg-zinc-900/70 backdrop-blur-xl p-8 md:p-12">
         <h1 className="text-3xl font-bold text-foreground mb-6">Data Security</h1>
         <p className="text-muted-foreground leading-relaxed">
-          EduYantra uses secure authentication, encrypted transport, role-based access, and audit-ready controls to protect institutional data.
+          Orbital Career Institute uses secure authentication, encrypted transport, role-based access, and audit-ready controls to protect institutional data.
         </p>
         <div className="mt-8">
           <Button asChild>

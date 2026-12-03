@@ -26,6 +26,7 @@ import subjectRoutes from './routes/subjects.js';
 import assignmentRoutes from './routes/assignments.js';
 import examRoutes from './routes/exams.js';
 import feeRoutes from './routes/fees.js';
+import accountantRoutes from './routes/accountants.js';
 import remarkRoutes from './routes/remarks.js';
 import notificationRoutes from './routes/notifications.js';
 import gradingRoutes from './routes/grading.js';
@@ -135,6 +136,7 @@ app.use('/api/subjects', subjectRoutes);
 app.use('/api/assignments', assignmentRoutes);
 app.use('/api/exams', examRoutes);
 app.use('/api/fees', feeRoutes);
+app.use('/api/accountants', accountantRoutes);
 app.use('/api/remarks', remarkRoutes);
 app.use('/api/notifications', notificationRoutes);
 app.use('/api/grading', gradingRoutes);
@@ -161,7 +163,7 @@ async function startServer() {
     }
 
     app.listen(PORT, () => {
-        console.log(`[SERVER] EduYantra API running on http://localhost:${PORT}`);
+        console.log(`[SERVER] Orbital Career Institute API running on http://localhost:${PORT}`);
         console.log(`[SERVER] Health check: http://localhost:${PORT}/api/health`);
         console.log(`[SERVER] Database: PostgreSQL (Local)`);
         console.log(`[SERVER] Environment: ${process.env.NODE_ENV || 'development'}`);

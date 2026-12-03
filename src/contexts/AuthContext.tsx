@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, ReactNode } from 'react';
 import { AuthUser, UserRole } from '@/types';
-import { loginApi, registerApi, getMeApi, logoutApi, api } from '@/lib/api';
+import { loginApi, registerApi, getMeApi, logoutApi, api, TOKEN_KEY } from '@/lib/api';
 import { useInactivityLogout } from '@/hooks/use-inactivity-logout';
 
 interface AuthContextType {
@@ -54,7 +54,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const restoreSession = async () => {
       try {
-        const token = localStorage.getItem('eduyantra_token');
+        const token = localStorage.getItem(TOKEN_KEY);
         if (!token) {
           setIsLoading(false);
           return;

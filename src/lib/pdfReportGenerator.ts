@@ -1,5 +1,5 @@
 /* ═══════════════════════════════════════════════════════════════════════════════
- *  Professional PDF Report Generator — EduYantra
+ *  Professional PDF Report Generator — Orbital Career Institute
  *  Client-side PDF generation using jsPDF + jspdf-autotable
  *  Role-based: Student, Faculty, Institute Admin, Super Admin
  *  Parents are excluded from report generation.
@@ -7,6 +7,7 @@
 
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
+import { BRAND } from './brand';
 
 /* ── Types ── */
 export interface ReportStudentData {
@@ -59,8 +60,8 @@ export interface ReportCardData {
 
 /* ── Color palette ── */
 const COLORS = {
-    primary: [79, 70, 229] as [number, number, number],     // Indigo-600
-    primaryLight: [238, 242, 255] as [number, number, number],
+    primary: [2, 18, 40] as [number, number, number],       // Orbital navy
+    primaryLight: [236, 241, 248] as [number, number, number],
     dark: [15, 23, 42] as [number, number, number],          // Slate-900
     muted: [100, 116, 139] as [number, number, number],      // Slate-500
     white: [255, 255, 255] as [number, number, number],
@@ -71,7 +72,7 @@ const COLORS = {
     tableHeader: [51, 65, 85] as [number, number, number],   // Slate-700
     tableStripe: [248, 250, 252] as [number, number, number],// Slate-50
     border: [226, 232, 240] as [number, number, number],     // Slate-200
-    accent: [139, 92, 246] as [number, number, number],      // Violet
+    accent: [252, 118, 2] as [number, number, number],       // Orbital orange
 };
 
 function getGradeRGB(grade?: string): [number, number, number] {
@@ -99,7 +100,7 @@ function addHeader(doc: jsPDF, title: string, subtitle: string, instituteName?: 
     doc.setTextColor(...COLORS.white);
     doc.setFontSize(10);
     doc.setFont('helvetica', 'normal');
-    doc.text(instituteName || 'EduYantra', 14, 12);
+    doc.text(instituteName || BRAND.name, 14, 12);
 
     // Title
     doc.setFontSize(20);
@@ -143,7 +144,7 @@ function addFooter(doc: jsPDF) {
         doc.setFontSize(7);
         doc.setTextColor(...COLORS.muted);
         doc.setFont('helvetica', 'normal');
-        doc.text('EduYantra — India\'s Smartest School Operations Platform', 14, pageH - 10);
+        doc.text(BRAND.name, 14, pageH - 10);
         doc.text(`Page ${i} of ${pageCount}`, pageW - 14, pageH - 10, { align: 'right' });
         const ts = new Date().toLocaleString('en-IN');
         doc.text(ts, pageW / 2, pageH - 10, { align: 'center' });

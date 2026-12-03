@@ -6,7 +6,7 @@
 
 @layer base {
   :root {
-    /* ── Modern Indigo / Slate SaaS Palette ── */
+    /* ── Orbital Career Institute palette (from the logo: navy #021229, orange #FC7602) ── */
     --background: 0 0% 100%;
     --foreground: 224 71% 4%;
 
@@ -16,8 +16,8 @@
     --popover: 0 0% 100%;
     --popover-foreground: 224 71% 4%;
 
-    /* Vivid Indigo – primary brand colour */
-    --primary: 243 75% 59%;
+    /* Orbital navy-blue – primary brand colour */
+    --primary: 214 72% 26%;
     --primary-foreground: 0 0% 100%;
 
     --secondary: 220 14% 96%;
@@ -26,9 +26,9 @@
     --muted: 220 14% 96%;
     --muted-foreground: 220 9% 46%;
 
-    /* Violet accent */
-    --accent: 262 83% 68%;
-    --accent-foreground: 0 0% 100%;
+    /* Orbital orange accent (navy text on orange for contrast) */
+    --accent: 28 98% 50%;
+    --accent-foreground: 215 91% 8%;
 
     /* Semantic */
     --destructive: 0 84% 60%;
@@ -45,31 +45,31 @@
 
     --border: 220 13% 91%;
     --input: 220 13% 91%;
-    --ring: 243 75% 59%;
+    --ring: 214 72% 26%;
 
     --radius: 0.75rem;
 
     /* ── Sidebar ── */
-    --sidebar-background: 224 71% 4%;
+    --sidebar-background: 215 91% 8%;
     --sidebar-foreground: 213 31% 91%;
-    --sidebar-primary: 243 75% 64%;
-    --sidebar-primary-foreground: 0 0% 100%;
-    --sidebar-accent: 216 34% 14%;
+    --sidebar-primary: 28 98% 55%;
+    --sidebar-primary-foreground: 215 91% 8%;
+    --sidebar-accent: 215 55% 15%;
     --sidebar-accent-foreground: 213 31% 91%;
-    --sidebar-border: 216 34% 14%;
-    --sidebar-ring: 243 75% 64%;
+    --sidebar-border: 215 55% 15%;
+    --sidebar-ring: 28 98% 55%;
 
     /* ── Chart Colours ── */
-    --chart-1: 243 75% 59%;
-    --chart-2: 262 83% 68%;
+    --chart-1: 214 72% 36%;
+    --chart-2: 28 98% 50%;
     --chart-3: 199 89% 48%;
     --chart-4: 142 71% 45%;
-    --chart-5: 38 92% 50%;
+    --chart-5: 262 60% 60%;
 
     /* ── Gradients ── */
-    --gradient-primary: linear-gradient(135deg, hsl(243 75% 59%) 0%, hsl(262 83% 68%) 100%);
-    --gradient-accent: linear-gradient(135deg, hsl(262 83% 68%) 0%, hsl(199 89% 48%) 100%);
-    --gradient-hero: linear-gradient(135deg, hsl(224 71% 4%) 0%, hsl(243 75% 20%) 50%, hsl(262 83% 30%) 100%);
+    --gradient-primary: linear-gradient(135deg, hsl(215 91% 10%) 0%, hsl(214 72% 30%) 100%);
+    --gradient-accent: linear-gradient(135deg, hsl(28 98% 50%) 0%, hsl(38 95% 55%) 100%);
+    --gradient-hero: linear-gradient(135deg, hsl(215 91% 6%) 0%, hsl(214 72% 18%) 60%, hsl(28 80% 30%) 100%);
     --gradient-card: linear-gradient(180deg, hsl(0 0% 100%) 0%, hsl(220 14% 98%) 100%);
 
     /* ── Shadows ── */
@@ -78,9 +78,9 @@
     --shadow-lg: 0 10px 15px -3px hsl(224 71% 4% / 0.08), 0 4px 6px -4px hsl(224 71% 4% / 0.05);
     --shadow-xl: 0 20px 25px -5px hsl(224 71% 4% / 0.08), 0 8px 10px -6px hsl(224 71% 4% / 0.04);
     --shadow-card: 0 1px 3px hsl(220 13% 91% / 1), 0 1px 2px hsl(224 71% 4% / 0.04);
-    --shadow-card-hover: 0 8px 24px hsl(243 75% 59% / 0.1), 0 2px 8px hsl(224 71% 4% / 0.06);
-    --shadow-glow-primary: 0 0 24px hsl(243 75% 59% / 0.2), 0 0 48px hsl(243 75% 59% / 0.06);
-    --shadow-glow-accent: 0 0 24px hsl(262 83% 68% / 0.25), 0 0 48px hsl(262 83% 68% / 0.08);
+    --shadow-card-hover: 0 8px 24px hsl(214 72% 26% / 0.1), 0 2px 8px hsl(224 71% 4% / 0.06);
+    --shadow-glow-primary: 0 0 24px hsl(214 72% 26% / 0.2), 0 0 48px hsl(214 72% 26% / 0.06);
+    --shadow-glow-accent: 0 0 24px hsl(28 98% 50% / 0.25), 0 0 48px hsl(28 98% 50% / 0.08);
   }
 
   .dark {
@@ -93,7 +93,7 @@
     --popover: 222 47% 7%;
     --popover-foreground: 213 31% 91%;
 
-    --primary: 243 75% 64%;
+    --primary: 214 80% 56%;
     --primary-foreground: 0 0% 100%;
 
     --secondary: 216 34% 14%;
@@ -102,8 +102,8 @@
     --muted: 216 34% 14%;
     --muted-foreground: 215 16% 57%;
 
-    --accent: 262 83% 68%;
-    --accent-foreground: 0 0% 100%;
+    --accent: 28 98% 55%;
+    --accent-foreground: 215 91% 8%;
 
     --destructive: 0 63% 55%;
     --destructive-foreground: 0 0% 100%;
@@ -119,32 +119,32 @@
 
     --border: 216 34% 17%;
     --input: 216 34% 17%;
-    --ring: 243 75% 64%;
+    --ring: 214 80% 56%;
 
-    --sidebar-background: 222 47% 3%;
+    --sidebar-background: 215 91% 5%;
     --sidebar-foreground: 213 31% 91%;
-    --sidebar-primary: 243 75% 64%;
-    --sidebar-primary-foreground: 0 0% 100%;
-    --sidebar-accent: 216 34% 14%;
+    --sidebar-primary: 28 98% 58%;
+    --sidebar-primary-foreground: 215 91% 8%;
+    --sidebar-accent: 215 55% 13%;
     --sidebar-accent-foreground: 213 31% 91%;
-    --sidebar-border: 216 34% 14%;
-    --sidebar-ring: 243 75% 64%;
+    --sidebar-border: 215 55% 13%;
+    --sidebar-ring: 28 98% 58%;
 
-    --chart-1: 243 75% 68%;
-    --chart-2: 262 83% 72%;
+    --chart-1: 214 80% 62%;
+    --chart-2: 28 98% 58%;
     --chart-3: 199 89% 55%;
     --chart-4: 142 71% 50%;
-    --chart-5: 38 92% 55%;
+    --chart-5: 262 60% 68%;
 
-    --gradient-primary: linear-gradient(135deg, hsl(243 75% 64%) 0%, hsl(262 83% 72%) 100%);
-    --gradient-accent: linear-gradient(135deg, hsl(262 83% 72%) 0%, hsl(199 89% 55%) 100%);
-    --gradient-hero: linear-gradient(135deg, hsl(222 47% 3%) 0%, hsl(243 75% 15%) 50%, hsl(262 83% 22%) 100%);
+    --gradient-primary: linear-gradient(135deg, hsl(214 72% 22%) 0%, hsl(214 80% 45%) 100%);
+    --gradient-accent: linear-gradient(135deg, hsl(28 98% 55%) 0%, hsl(38 95% 58%) 100%);
+    --gradient-hero: linear-gradient(135deg, hsl(215 91% 4%) 0%, hsl(214 72% 14%) 60%, hsl(28 80% 22%) 100%);
     --gradient-card: linear-gradient(180deg, hsl(222 47% 7%) 0%, hsl(224 71% 5%) 100%);
 
     --shadow-card: 0 1px 3px hsl(224 71% 2% / 0.5), 0 1px 2px hsl(224 71% 2% / 0.3);
-    --shadow-card-hover: 0 8px 24px hsl(243 75% 64% / 0.12), 0 2px 8px hsl(224 71% 2% / 0.4);
-    --shadow-glow-primary: 0 0 24px hsl(243 75% 64% / 0.25), 0 0 48px hsl(243 75% 64% / 0.08);
-    --shadow-glow-accent: 0 0 24px hsl(262 83% 72% / 0.3), 0 0 48px hsl(262 83% 72% / 0.1);
+    --shadow-card-hover: 0 8px 24px hsl(214 80% 56% / 0.12), 0 2px 8px hsl(224 71% 2% / 0.4);
+    --shadow-glow-primary: 0 0 24px hsl(214 80% 56% / 0.25), 0 0 48px hsl(214 80% 56% / 0.08);
+    --shadow-glow-accent: 0 0 24px hsl(28 98% 55% / 0.3), 0 0 48px hsl(28 98% 55% / 0.1);
   }
 }
 
@@ -170,11 +170,11 @@
 
   /* Modern selection colour */
   ::selection {
-    background: hsl(243 75% 59% / 0.2);
-    color: hsl(243 75% 20%);
+    background: hsl(28 98% 50% / 0.25);
+    color: hsl(215 91% 8%);
   }
   .dark ::selection {
-    background: hsl(243 75% 64% / 0.3);
+    background: hsl(28 98% 55% / 0.35);
     color: hsl(213 31% 96%);
   }
 

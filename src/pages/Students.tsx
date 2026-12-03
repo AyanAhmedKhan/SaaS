@@ -67,6 +67,7 @@ export default function Students() {
   const [selectedInstitute, setSelectedInstitute] = useState<Institute | null>(null);
 
   const canCreate = isRole('super_admin', 'institute_admin', 'faculty');
+  const isAccountant = isRole('accountant');
 
   const handleInstituteSelect = (instituteId: string | null, institute: Institute | null) => {
     setSelectedInstituteId(instituteId);
@@ -307,6 +308,8 @@ export default function Students() {
                         <p className="text-sm text-muted-foreground">Roll: {student.roll_number}</p>
                       </div>
                     </div>
+                    {/* Accounts staff get a read-only list: no edit or academic views */}
+                    {!isAccountant && (
                     <DropdownMenu>
                       <DropdownMenuTrigger asChild>
                         <Button variant="ghost" size="icon" className="h-8 w-8">
@@ -324,6 +327,7 @@ export default function Students() {
                         )}
                       </DropdownMenuContent>
                     </DropdownMenu>
+                    )}
                   </div>
 
                   <div className="space-y-3">

@@ -1,6 +1,7 @@
 import { GraduationCap, Users, ShieldCheck } from "lucide-react";
-import { Link } from "react-router-dom";
+import { BRAND } from "@/lib/brand";
 import { cn } from "@/lib/utils";
+import { BrandWordmark } from "@/components/BrandWordmark";
 
 interface RoleSelectorProps {
   onSelectRole: (role: 'student' | 'parent' | 'staff') => void;
@@ -30,7 +31,7 @@ const roles = [
   {
     id: 'staff' as const,
     label: 'Staff / Admin',
-    description: 'Teachers & administrators portal',
+    description: 'Teachers, admin & accounts portal',
     icon: ShieldCheck,
     gradient: 'from-violet-500 to-purple-500',
     glowColor: 'hover:shadow-[0_0_30px_rgba(139,92,246,0.2)]',
@@ -51,14 +52,10 @@ export default function RoleSelector({ onSelectRole }: RoleSelectorProps) {
 
       {/* Header with branding */}
       <div className="relative w-full py-8 px-4">
-        <div className="max-w-md mx-auto flex items-center justify-center gap-3">
-          <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-gradient-to-br from-primary to-blue-600 shadow-lg shadow-primary/25 animate-pulse-slow">
-            <GraduationCap className="h-7 w-7 text-white" />
-          </div>
-          <div>
-            <h1 className="text-2xl font-bold text-foreground tracking-tight">EduYantra</h1>
-            <p className="text-xs text-muted-foreground">School Management System</p>
-          </div>
+        <div className="max-w-md mx-auto flex flex-col items-center justify-center gap-2">
+          <h1 className="sr-only">{BRAND.name}</h1>
+          <BrandWordmark className="h-12" />
+          <p className="text-xs font-semibold uppercase tracking-[0.3em] text-muted-foreground">{BRAND.tagline}</p>
         </div>
       </div>
 
@@ -121,14 +118,6 @@ export default function RoleSelector({ onSelectRole }: RoleSelectorProps) {
             ))}
           </div>
 
-          <div className="text-center pt-2 animate-fade-in" style={{ animationDelay: '500ms', opacity: 0 }}>
-            <p className="text-sm text-muted-foreground">
-              Don't have an account?{' '}
-              <Link to="/signup" className="font-semibold text-primary hover:text-primary/80 transition-colors">
-                Sign Up
-              </Link>
-            </p>
-          </div>
         </div>
       </div>
     </div>
