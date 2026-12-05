@@ -95,7 +95,7 @@ router.post('/', authorize('institute_admin', 'faculty', 'super_admin'), asyncHa
   if (!title || !content) throw new AppError('Title and content required', 400);
 
   const id = `ntc_${randomUUID().replace(/-/g, '').substring(0, 12)}`;
-  const date = new Date().toISOString().split('T')[0];
+  const date = new Date(Date.now() + 330 * 60000).toISOString().split('T')[0]; // today in IST
 
   await query(
     `INSERT INTO notices (id, institute_id, title, content, date, priority, created_by, target_roles, target_class_ids, attachment_url)
@@ -116,6 +116,9 @@ router.put('/:id', authorize('institute_admin', 'faculty', 'super_admin'), async
   const instId = req.user.role === 'super_admin' ? req.body.institute_id : req.instituteId;
   const existing = await query('SELECT * FROM notices WHERE id=$1 AND institute_id=$2', [req.params.id, instId]);
   if (!existing.rows[0]) throw new AppError('Notice not found', 404);
+  if (req.user.role === 'faculty' && existing.rows[0].created_by !== req.user.id) {
+    throw new AppError('You can only edit notices you posted', 403);
+  }
 
   const { title, content, priority, target_roles, target_class_ids, attachment_url } = req.body;
   await query(

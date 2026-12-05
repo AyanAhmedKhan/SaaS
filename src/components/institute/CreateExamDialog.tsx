@@ -58,7 +58,7 @@ export function CreateExamDialog({ open, onOpenChange, onSuccess }: CreateExamDi
     }, [formData.class_id]);
 
     useEffect(() => {
-        if (formData.class_id && formData.subject_id) {
+        if (formData.class_id && formData.subject_id && formData.subject_id !== "none") {
             loadSyllabus(formData.class_id, formData.subject_id);
         } else {
             setSyllabus([]);
@@ -106,7 +106,8 @@ export function CreateExamDialog({ open, onOpenChange, onSuccess }: CreateExamDi
                 name: formData.name,
                 exam_type: formData.exam_type as any,
                 class_id: formData.class_id,
-                subject_id: formData.subject_id || undefined,
+                // "none" = General / All Subjects → omit subject_id
+                subject_id: formData.subject_id && formData.subject_id !== "none" ? formData.subject_id : undefined,
                 exam_date: formData.exam_date || undefined,
                 total_marks: Number(formData.total_marks),
                 passing_marks: Number(formData.passing_marks),

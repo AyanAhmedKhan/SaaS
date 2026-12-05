@@ -25,6 +25,7 @@ import { getStudents, getClasses, markAttendance as markAttendanceApi, getAttend
 import { useAuth } from "@/contexts/AuthContext";
 import { cn } from "@/lib/utils";
 import { toast } from "sonner";
+import { format } from "date-fns";
 import { AttendanceCalendar } from "@/components/student/AttendanceCalendar";
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Cell } from 'recharts';
 import type { Student, Class as ClassType, AttendanceRecord, SyllabusEntry, TimetableEntry, Subject } from "@/types";
@@ -45,15 +46,25 @@ function StudentAttendanceView() {
   useEffect(() => {
     async function load() {
       try {
-        // Get the student's own profile to find their student_id
-        const profileRes = await getMyStudentProfile();
-        if (profileRes.success && profileRes.data) {
-          const profile = profileRes.data as { student: { id: string; class_id?: string } };
-          setStudentId(profile.student?.id);
+        // Find the student_id: students use their own profile; parents (403 on /students/me/profile)
+        // use the students list, which the backend scopes to their children.
+        let sid: string | undefined;
+        if (isParent) {
+          const childRes = await getStudents({ limit: '1' });
+          if (childRes.success && childRes.data) {
+            sid = (childRes.data as { students: Student[] }).students?.[0]?.id;
+          }
+        } else {
+          const profileRes = await getMyStudentProfile();
+          if (profileRes.success && profileRes.data) {
+            sid = (profileRes.data as { student: { id: string; class_id?: string } }).student?.id;
+          }
+        }
+        setStudentId(sid);
 
           // Fetch attendance summary for the student
-          if (profile.student?.id) {
-            const summaryRes = await getAttendanceSummary({ student_id: profile.student.id });
+          if (sid) {
+            const summaryRes = await getAttendanceSummary({ student_id: sid });
             if (summaryRes.success && summaryRes.data) {
               const rows = (summaryRes.data as {
                 summary: Array<{
@@ -77,7 +88,7 @@ function StudentAttendanceView() {
             }
 
             // Fetch subject-wise stats
-            const subRes = await getAttendanceSubjectWise({ student_id: profile.student.id });
+            const subRes = await getAttendanceSubjectWise({ student_id: sid });
             if (subRes.success && subRes.data) {
               const dataList = (subRes.data as { subjectWise: { subject_name: string; percentage: string | number; total_classes: string | number; present: string | number }[] }).subjectWise || [];
               setSubjectStats(dataList.map(d => ({
@@ -88,7 +99,6 @@ function StudentAttendanceView() {
               })));
             }
           }
-        }
       } catch {
         // Silently fail — the calendar below will still work via auto-scoping
       } finally {
@@ -96,7 +106,7 @@ function StudentAttendanceView() {
       }
     }
     load();
-  }, []);
+  }, [isParent]);
 
   const total = summary?.total || 0;
   const present = summary?.present || 0;
@@ -308,13 +318,13 @@ function AdminAttendanceView() {
   const [monthlyAttendance, setMonthlyAttendance] = useState<AttendanceRecord[]>([]);
 
   const canMark = isRole('super_admin', 'institute_admin', 'faculty');
-  const dateStr = currentDate.toISOString().slice(0, 10);
+  const dateStr = format(currentDate, 'yyyy-MM-dd'); // local (IST) date, not UTC
 
   // 1. Fetch Schedule for the Selected Date
   const fetchPeriodsForDate = useCallback(async (date: Date) => {
     try {
       setLoadingPeriods(true);
-      const dayNum = date.getDay().toString();
+      const dayNum = String((date.getDay() + 6) % 7); // JS 0=Sunday -> schema 0=Monday
       const res = await getTimetable({ day: dayNum });
       if (res.success && res.data) {
         setPeriods((res.data as { timetable: TimetableEntry[] }).timetable || []);
@@ -369,7 +379,7 @@ function AdminAttendanceView() {
         }
 
         const [studentRes, attRes, syllabusRes] = await Promise.all([
-          getStudents({ class_id: selectedPeriod.class_id, status: 'active' }),
+          getStudents({ class_id: selectedPeriod.class_id, status: 'active', limit: '1000' }),
           getAttendance(params),
           getSyllabus({ class_id: selectedPeriod.class_id })
         ]);
@@ -480,10 +490,10 @@ function AdminAttendanceView() {
   const getDayStatus = (day: number | null): 'mass_bunk' | 'scheduled' | null => {
     if (!day) return null;
     const dateObj = new Date(currentMonth.getFullYear(), currentMonth.getMonth(), day);
-    const dayOfWeek = dateObj.getDay().toString();
+    const dayOfWeek = (dateObj.getDay() + 6) % 7; // JS 0=Sunday -> schema 0=Monday
 
     // Find all classes scheduled for this day of the week
-    const scheduledClasses = monthlyTimetable.filter(t => t.day_of_week === dayOfWeek);
+    const scheduledClasses = monthlyTimetable.filter(t => Number(t.day_of_week) === dayOfWeek);
     if (scheduledClasses.length === 0) return null;
 
     // Check for mass bunk

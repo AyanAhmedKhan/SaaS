@@ -67,14 +67,18 @@ export function AddSyllabusDialog({ onSuccess, defaultClassId = "all", defaultSu
 
     useEffect(() => {
         if (classId) {
-            setSubjectId(""); // Reset subject when class changes
+            let stale = false;
             getSubjectsByClass(classId).then(res => {
-                if (res.success && res.data) {
-                    setSubjects((res.data as { subjects: Subject[] }).subjects || []);
-                }
-            });
+                if (stale || !res.success || !res.data) return;
+                const list = (res.data as { subjects: Subject[] }).subjects || [];
+                setSubjects(list);
+                // Keep the chosen subject only if this class has it
+                setSubjectId(prev => (list.some(s => s.id === prev) ? prev : ""));
+            }).catch(() => { if (!stale) setSubjects([]); });
+            return () => { stale = true; };
         } else {
             setSubjects([]);
+            setSubjectId("");
         }
     }, [classId]);
 
@@ -147,17 +151,23 @@ export function AddSyllabusDialog({ onSuccess, defaultClassId = "all", defaultSu
                                     {classes.map(c => <SelectItem key={c.id} value={c.id}>{c.name} {c.section}</SelectItem>)}
                                 </SelectContent>
                             </Select>
+                            {!loadingContext && classes.length === 0 && (
+                                <p className="text-xs text-muted-foreground mt-1">No classes yet. Create one on the Classes page first.</p>
+                            )}
                         </div>
                         <div>
                             <Label className="text-sm font-medium">Subject <span className="text-destructive">*</span></Label>
                             <Select value={subjectId} onValueChange={setSubjectId} disabled={!classId || subjects.length === 0}>
                                 <SelectTrigger className={`mt-1.5 rounded-lg ${errors.subjectId ? "border-destructive" : ""}`}>
-                                    <SelectValue placeholder={!classId ? "Select internal class first" : "Select subject"} />
+                                    <SelectValue placeholder={!classId ? "Select class first" : subjects.length === 0 ? "No subjects yet" : "Select subject"} />
                                 </SelectTrigger>
                                 <SelectContent>
                                     {subjects.map(s => <SelectItem key={s.id} value={s.id}>{s.name} {s.code && `(${s.code})`}</SelectItem>)}
                                 </SelectContent>
                             </Select>
+                            {classId && subjects.length === 0 && (
+                                <p className="text-xs text-muted-foreground mt-1">Add subjects on the Subjects page first.</p>
+                            )}
                         </div>
                     </div>
 

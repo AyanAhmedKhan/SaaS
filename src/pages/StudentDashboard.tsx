@@ -145,7 +145,7 @@ export default function StudentDashboard() {
         getStudentDashboard(),
         getTimetable({ day: String(schemaDay) }),
         getAttendanceSubjectWise(),
-        getExams({ status: 'scheduled' }),
+        getExams({ status: 'upcoming' }), // backend computes upcoming/ongoing/completed from exam_date
         getAttendance({ limit: '5' }),
       ]);
 

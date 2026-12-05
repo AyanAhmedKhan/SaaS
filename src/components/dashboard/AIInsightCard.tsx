@@ -53,7 +53,7 @@ function generateSummary(data: AIInsightData, role: string): string {
       : "";
 
   const assignmentNote =
-    assignmentCompletion >= 90
+    assignmentCompletion >= 90 || assignmentCompletion < 0 // < 0 = not available
       ? ""
       : ` Assignment completion is at ${assignmentCompletion}%, which could impact overall grades.`;
 

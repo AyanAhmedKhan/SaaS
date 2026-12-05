@@ -6,10 +6,12 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent } from "@/components/ui/card";
-import { getAssignmentDetails, submitAssignment } from "@/lib/api";
+import { getAssignmentDetails, submitAssignment, getStudents } from "@/lib/api";
 import type { Assignment, AssignmentSubmission } from "@/types";
 import { Loader2, Calendar, FileText, Download, CheckCircle2, Clock, Link as LinkIcon, AlertCircle, UploadCloud, MessageSquare, Award } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { useAuth } from "@/contexts/AuthContext";
+import { toast } from "sonner";
 
 interface StudentAssignmentDetailsDialogProps {
     open: boolean;
@@ -24,6 +26,9 @@ export function StudentAssignmentDetailsDialog({
     assignmentId,
     onSuccess,
 }: StudentAssignmentDetailsDialogProps) {
+    const { isRole } = useAuth();
+    const isStudent = isRole('student'); // only students may submit (POST /submit is student-only)
+    const isParent = isRole('parent');
     const [loading, setLoading] = useState(false);
     const [assignment, setAssignment] = useState<Assignment | null>(null);
     const [submission, setSubmission] = useState<AssignmentSubmission | null>(null);
@@ -50,11 +55,21 @@ export function StudentAssignmentDetailsDialog({
             const response = await getAssignmentDetails(assignmentId);
             if (response.success && response.data) {
                 setAssignment(response.data.assignment);
-                // The backend returns only this student's submission when requested by a student
-                setSubmission(response.data.submissions?.[0] || null);
+                const subs = response.data.submissions || [];
+                if (isStudent) {
+                    // The backend returns only this student's submission when requested by a student
+                    setSubmission(subs[0] || null);
+                } else if (isParent) {
+                    // Backend returns all submissions for non-students; keep only this parent's child's
+                    const kidsRes = await getStudents({ limit: '100' });
+                    const kidIds = new Set((kidsRes.data?.students ?? []).map(s => s.id));
+                    setSubmission(subs.find(s => kidIds.has(s.student_id)) || null);
+                } else {
+                    setSubmission(null);
+                }
             }
         } catch (error) {
-            console.error("Failed to load assignment details:", error);
+            toast.error(error instanceof Error ? error.message : "Failed to load assignment details");
         } finally {
             setLoading(false);
         }
@@ -82,10 +97,11 @@ export function StudentAssignmentDetailsDialog({
                 submission_text: submissionText,
                 file_url: gdriveLink,
             });
+            toast.success("Assignment submitted");
             await loadDetails();
             onSuccess();
         } catch (error) {
-            console.error("Failed to submit assignment:", error);
+            toast.error(error instanceof Error ? error.message : "Failed to submit assignment");
         } finally {
             setSubmitting(false);
         }
@@ -252,7 +268,15 @@ export function StudentAssignmentDetailsDialog({
                             ) : (
                                 /* NOT YET SUBMITTED STATE */
                                 <div className="flex-1 flex flex-col h-full">
-                                    {isOverdue && !assignment.allow_late_submission ? (
+                                    {!isStudent ? (
+                                        <div className="flex-1 flex flex-col items-center justify-center p-8 text-center bg-muted/20 rounded-2xl border border-border/50">
+                                            <FileText className="h-8 w-8 text-muted-foreground/50 mb-3" />
+                                            <h4 className="font-bold text-lg mb-1">Not submitted yet</h4>
+                                            <p className="text-muted-foreground text-sm max-w-xs mx-auto">
+                                                Only the student can submit this assignment from their own login.
+                                            </p>
+                                        </div>
+                                    ) : isOverdue && !assignment.allow_late_submission ? (
                                         <div className="flex-1 flex flex-col items-center justify-center p-8 text-center bg-red-500/5 rounded-2xl border border-red-500/20">
                                             <div className="w-16 h-16 bg-red-500/10 text-red-600 rounded-full flex items-center justify-center mb-4">
                                                 <AlertCircle className="h-8 w-8" />

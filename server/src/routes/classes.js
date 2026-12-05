@@ -23,15 +23,25 @@ router.get('/', asyncHandler(async (req, res) => {
         params.push(academic_year_id);
         sql += ` AND c.academic_year_id = $${params.length}`;
     } else {
-        sql += ` AND ay.is_current = true`;
+        // Every class in a year that isn't archived (not only the "current" year),
+        // so classes created under another open year still show in pickers.
+        sql += ` AND COALESCE(ay.is_archived, false) = false`;
     }
 
     if (req.user.role === 'faculty') {
         params.push(req.user.id);
         sql += ` AND c.id IN (
-            SELECT DISTINCT ta.class_id FROM teacher_assignments ta
+            SELECT ta.class_id FROM teacher_assignments ta
             JOIN teachers t ON ta.teacher_id = t.id
             WHERE t.user_id = $${params.length} AND ta.institute_id = $1
+            UNION
+            SELECT cs.class_id FROM class_subjects cs
+            JOIN teachers t ON cs.teacher_id = t.id
+            WHERE t.user_id = $${params.length}
+            UNION
+            SELECT cl.id FROM classes cl
+            JOIN teachers t ON cl.class_teacher_id = t.id
+            WHERE t.user_id = $${params.length}
         )`;
     }
 

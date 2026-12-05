@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { query, getClient } from '../db/connection.js';
-import { authenticate, authorize, requireInstitute, logAudit, checkFacultyPermission } from '../middleware/auth.js';
+import { authenticate, authorize, requireInstitute, logAudit, checkFacultyPermission, requirePasswordConfirmation } from '../middleware/auth.js';
 import { AppError, asyncHandler } from '../middleware/errorHandler.js';
 import bcrypt from 'bcryptjs';
 
@@ -203,6 +203,11 @@ router.get('/:id', asyncHandler(async (req, res) => {
     if (req.user.role !== 'super_admin' && rows[0].institute_id !== req.instituteId) {
         throw new AppError('Access denied', 403);
     }
+    // Students see only themselves, parents only their own children
+    if ((req.user.role === 'student' && rows[0].user_id !== req.user.id) ||
+        (req.user.role === 'parent' && rows[0].parent_id !== req.user.id)) {
+        throw new AppError('Access denied', 403);
+    }
 
     // Get attendance summary
     const attendanceResult = await query(
@@ -282,7 +287,7 @@ router.post('/bulk', authorize('institute_admin', 'super_admin'), asyncHandler(a
         let errors = [];
 
         for (const [index, student] of students.entries()) {
-            const { name, email, roll_number, class_id, admission_date, date_of_birth, gender, address, phone, blood_group, ai_plan_enabled } = student;
+            const { name, email, roll_number, class_id, admission_date, date_of_birth, gender, address, phone, blood_group, ai_plan_enabled, parent_name, parent_email, parent_phone } = student;
 
             if (!name || !email || !roll_number) {
                 errors.push({ row: index + 1, error: 'Name, email, and roll number are required' });
@@ -306,17 +311,25 @@ router.post('/bulk', authorize('institute_admin', 'super_admin'), asyncHandler(a
             }
 
             const studentId = `s_${randomUUID().replace(/-/g, '').substring(0, 8)}`;
+            // Savepoint per row: one bad row (e.g. a date like 15/08/2008) must not abort the rest
+            await client.query('SAVEPOINT import_row');
             try {
                 await client.query(
                     `INSERT INTO students (id, institute_id, academic_year_id, class_id, name, email, roll_number,
-                                            admission_date, date_of_birth, gender, address, phone, blood_group, ai_plan_enabled)
-                                            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
+                                            admission_date, date_of_birth, gender, address, phone, blood_group, ai_plan_enabled,
+                                            parent_name, parent_email, parent_phone)
+                                            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)`,
                     [studentId, instId, ayId, class_id || null, name, email, roll_number,
-                                                admission_date || null, date_of_birth || null, gender || null, address || null, phone || null, blood_group || null, ai_plan_enabled === true]
+                                                admission_date || null, date_of_birth || null, gender || null, address || null, phone || null, blood_group || null, ai_plan_enabled === true,
+                                                parent_name || null, parent_email || null, parent_phone || null]
                 );
+                await client.query('RELEASE SAVEPOINT import_row');
                 successCount++;
             } catch (err) {
-                errors.push({ row: index + 1, error: 'Failed to import student' });
+                await client.query('ROLLBACK TO SAVEPOINT import_row');
+                const reason = err.code === '22007' || err.code === '22008' ? 'Invalid date (use YYYY-MM-DD)'
+                    : err.code === '23503' ? 'Class not found' : 'Failed to import student';
+                errors.push({ row: index + 1, error: reason });
             }
         }
 
@@ -348,6 +361,13 @@ router.post('/', authorize('institute_admin', 'faculty', 'super_admin'), asyncHa
         throw new AppError('Name, email, and roll number are required', 400);
     }
 
+    // Teachers may add students only to classes they're allowed to manage
+    if (req.user.role === 'faculty') {
+        if (!class_id || !(await checkFacultyPermission(req, class_id, 'manage_students'))) {
+            throw new AppError('You do not have permission to add students to this class. Please contact the Institute Admin.', 403);
+        }
+    }
+
     const { randomUUID } = await import('crypto');
     const client = await getClient();
 
@@ -376,13 +396,15 @@ router.post('/', authorize('institute_admin', 'faculty', 'super_admin'), asyncHa
 
         // Create parent login if parent details provided and create_login enabled
         let parentUserId = null;
-        if (create_login && parent_email) {
+        // (skipped when the parent email is the student's own: one email can hold only one login)
+        if (create_login && parent_email && parent_email.trim().toLowerCase() !== email.trim().toLowerCase()) {
             const existingParent = await client.query(
-                'SELECT id FROM users WHERE email = $1 AND institute_id = $2 AND role = $3',
-                [parent_email, instId, 'parent']
+                'SELECT id, role FROM users WHERE LOWER(email) = LOWER($1) AND institute_id = $2',
+                [parent_email, instId]
             );
             if (existingParent.rows[0]) {
-                parentUserId = existingParent.rows[0].id;
+                // Reuse a parent login (siblings); never link to a staff/student login
+                if (existingParent.rows[0].role === 'parent') parentUserId = existingParent.rows[0].id;
             } else {
                 parentUserId = `u_${randomUUID().replace(/-/g, '').substring(0, 10)}`;
                 const parentHash = bcrypt.hashSync(password, 12);
@@ -422,8 +444,14 @@ router.post('/', authorize('institute_admin', 'faculty', 'super_admin'), asyncHa
     } catch (error) {
         await client.query('ROLLBACK');
         if (error instanceof AppError) throw error;
-        if (error.message?.includes('unique') || error.message?.includes('duplicate')) {
-            throw new AppError('A student with this roll number already exists in this class', 409);
+        if (error.code === '23505') {
+            if (error.constraint?.startsWith('users')) {
+                throw new AppError('A login with this email already exists. Use a different email or untick "create login".', 409);
+            }
+            if (error.constraint?.includes('roll')) {
+                throw new AppError('This roll number is already used in this class (possibly by a deleted student). Use a different roll number.', 409);
+            }
+            throw new AppError('A student with these details already exists', 409);
         }
         throw new AppError('Failed to create student', 500);
     } finally {
@@ -468,6 +496,19 @@ router.put('/:id', authorize('institute_admin', 'faculty', 'super_admin'), async
         ]
     );
 
+    // Keep the student's login in step (name, email, active/inactive)
+    if (e.user_id) {
+        try {
+            await query(
+                'UPDATE users SET name = $1, email = $2, is_active = $3, updated_at = NOW() WHERE id = $4',
+                [name || e.name, (email || e.email).trim().toLowerCase(), (status || e.status) === 'active', e.user_id]
+            );
+        } catch (err) {
+            if (err.code === '23505') throw new AppError('Student saved, but another login already uses this email, so the login email was not changed.', 409);
+            throw err;
+        }
+    }
+
     await logAudit({ instituteId: e.institute_id, userId: req.user.id, action: 'update', entityType: 'student', entityId: req.params.id, oldValues: e, newValues: req.body, req });
 
     const result = await query(
@@ -478,7 +519,7 @@ router.put('/:id', authorize('institute_admin', 'faculty', 'super_admin'), async
 }));
 
 // DELETE /api/students/:id (soft delete — deactivate)
-router.delete('/:id', authorize('institute_admin', 'super_admin'), asyncHandler(async (req, res) => {
+router.delete('/:id', authorize('institute_admin', 'super_admin'), requirePasswordConfirmation, asyncHandler(async (req, res) => {
     const { rows } = await query('SELECT * FROM students WHERE id = $1', [req.params.id]);
     if (!rows[0]) throw new AppError('Student not found', 404);
     if (req.user.role !== 'super_admin' && rows[0].institute_id !== req.instituteId) {

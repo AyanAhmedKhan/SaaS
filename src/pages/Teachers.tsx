@@ -23,7 +23,8 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
-import { getTeachers } from "@/lib/api";
+import { getTeachers, deleteTeacher } from "@/lib/api";
+import { ConfirmDeleteDialog } from "@/components/ConfirmDeleteDialog";
 import { useAuth } from "@/contexts/AuthContext";
 import { InstituteSelector } from "@/components/InstituteSelector";
 import type { Teacher, Institute } from "@/types";
@@ -40,6 +41,7 @@ export default function Teachers() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [editTeacher, setEditTeacher] = useState<Teacher | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<Teacher | null>(null);
   const [assignTeacher, setAssignTeacher] = useState<Teacher | null>(null);
   const [scheduleTeacher, setScheduleTeacher] = useState<Teacher | null>(null);
 
@@ -280,7 +282,7 @@ export default function Teachers() {
                       </div>
                       <DropdownMenu>
                         <DropdownMenuTrigger asChild>
-                          <Button variant="ghost" size="icon" className="h-8 w-8 shrink-0 opacity-0 group-hover:opacity-100 transition-opacity">
+                          <Button variant="ghost" size="icon" className="h-8 w-8 shrink-0 sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100 transition-opacity" aria-label="Teacher actions">
                             <MoreVertical className="h-4 w-4" />
                           </Button>
                         </DropdownMenuTrigger>
@@ -293,6 +295,9 @@ export default function Teachers() {
                           </DropdownMenuItem>
                           <DropdownMenuItem onClick={() => setScheduleTeacher(teacher)}>
                             View Schedule
+                          </DropdownMenuItem>
+                          <DropdownMenuItem className="text-destructive focus:text-destructive" onClick={() => setDeleteTarget(teacher)}>
+                            Delete Teacher
                           </DropdownMenuItem>
                         </DropdownMenuContent>
                       </DropdownMenu>
@@ -419,6 +424,14 @@ export default function Teachers() {
           onOpenChange={(open) => { if (!open) setScheduleTeacher(null); }}
         />
       )}
+      <ConfirmDeleteDialog
+        open={!!deleteTarget}
+        onOpenChange={(open) => { if (!open) setDeleteTarget(null); }}
+        title={`Delete ${deleteTarget?.name ?? 'teacher'}?`}
+        description="The teacher's login stops working and they are removed from all class and subject assignments. Past remarks and records are kept."
+        onConfirm={(password) => deleteTeacher(deleteTarget!.id, password)}
+        onDeleted={fetchTeachers}
+      />
     </DashboardLayout>
   );
 }

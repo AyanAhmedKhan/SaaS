@@ -40,10 +40,17 @@ router.get('/', asyncHandler(async (req, res) => {
   // scope for students
   if (req.user.role === 'student') {
     const sr = await query('SELECT class_id FROM students WHERE user_id=$1 AND institute_id=$2', [req.user.id, instId]);
-    if (sr.rows[0]) { params.push(sr.rows[0].class_id); sql += ` AND a.class_id = $${params.length}`; }
+    params.push(sr.rows[0]?.class_id || null);
+    sql += ` AND a.class_id = $${params.length} AND a.status <> 'draft'`;
   }
 
-  const countSql = sql.replace(/SELECT a\.\*.*?FROM/, 'SELECT COUNT(*) FROM').replace(/LEFT JOIN teachers.*?WHERE/, 'WHERE');
+  // scope for parents: their children's classes only
+  if (req.user.role === 'parent') {
+    params.push(req.user.id);
+    sql += ` AND a.class_id IN (SELECT class_id FROM students WHERE parent_id = $${params.length}) AND a.status <> 'draft'`;
+  }
+
+  const countSql = sql.replace(/SELECT a\.\*[\s\S]*?FROM/, 'SELECT COUNT(*) FROM');
   sql += ` ORDER BY a.due_date DESC LIMIT $${params.length + 1} OFFSET $${params.length + 2}`;
   params.push(parseInt(limit), offset);
 
@@ -58,8 +65,8 @@ router.get('/', asyncHandler(async (req, res) => {
       assignments: dataRes.rows,
       pagination: {
         page: parseInt(page), limit: parseInt(limit),
-        total: parseInt(countRes.rows[0].count),
-        totalPages: Math.ceil(parseInt(countRes.rows[0].count) / parseInt(limit)),
+        total: parseInt(countRes.rows[0]?.count ?? 0),
+        totalPages: Math.ceil(parseInt(countRes.rows[0]?.count ?? 0) / parseInt(limit)),
       },
     },
   });
@@ -80,6 +87,16 @@ router.get('/:id', asyncHandler(async (req, res) => {
   );
   if (!asgn.rows[0]) throw new AppError('Assignment not found', 404);
 
+  if (req.user.role === 'student' || req.user.role === 'parent') {
+    const own = await query(
+      req.user.role === 'student'
+        ? 'SELECT id FROM students WHERE user_id=$1 AND class_id=$2'
+        : 'SELECT id FROM students WHERE parent_id=$1 AND class_id=$2',
+      [req.user.id, asgn.rows[0].class_id]
+    );
+    if (!own.rows[0] || asgn.rows[0].status === 'draft') throw new AppError('Assignment not found', 404);
+  }
+
   let subsQuery = `SELECT asb.*, s.name AS student_name, s.roll_number
      FROM assignment_submissions asb
      JOIN students s ON asb.student_id = s.id
@@ -93,6 +110,10 @@ router.get('/:id', asyncHandler(async (req, res) => {
       subsQuery += ` AND asb.student_id = $${subsParams.length}`;
     }
   }
+  if (req.user.role === 'parent') {
+    subsParams.push(req.user.id);
+    subsQuery += ` AND s.parent_id = $${subsParams.length}`;
+  }
 
   subsQuery += ` ORDER BY asb.submitted_at DESC`;
   const subs = await query(subsQuery, subsParams);
@@ -105,9 +126,13 @@ router.post('/', authorize('institute_admin', 'faculty', 'super_admin'), asyncHa
   const instId = req.user.role === 'super_admin' ? req.body.institute_id : req.instituteId;
   const { title, description, instructions, class_id, subject_id, due_date, total_marks, attachment_url, status, allow_late_submission } = req.body;
   if (!title || !class_id || !due_date) throw new AppError('title, class_id, due_date required', 400);
+  if (!subject_id || subject_id === 'none') throw new AppError('Please choose a subject', 400);
 
-  const clsRec = await query('SELECT academic_year_id, class_teacher_id FROM classes WHERE id=$1', [class_id]);
-  const academic_year_id = clsRec.rows[0]?.academic_year_id;
+  const clsRec = await query('SELECT academic_year_id, class_teacher_id FROM classes WHERE id=$1 AND institute_id=$2', [class_id, instId]);
+  if (!clsRec.rows[0]) throw new AppError('Class not found', 404);
+  const subRec = await query('SELECT 1 FROM subjects WHERE id=$1 AND institute_id=$2', [subject_id, instId]);
+  if (!subRec.rows[0]) throw new AppError('Subject not found', 404);
+  const academic_year_id = clsRec.rows[0].academic_year_id;
 
   let teacherId = null;
   if (req.user.role === 'faculty') {
@@ -131,17 +156,26 @@ router.post('/', authorize('institute_admin', 'faculty', 'super_admin'), asyncHa
     }
   }
 
-  if (!teacherId) teacherId = clsRec.rows[0]?.class_teacher_id;
+  // Admin-created: credit the teacher of this class + subject, else the class teacher
   if (!teacherId) {
-    const fallback = await query('SELECT id FROM teachers WHERE institute_id=$1 LIMIT 1', [instId]);
+    const subTeacher = await query(
+      `SELECT teacher_id FROM teacher_assignments WHERE class_id=$1 AND subject_id=$2
+       UNION ALL SELECT teacher_id FROM class_subjects WHERE class_id=$1 AND subject_id=$2 AND teacher_id IS NOT NULL LIMIT 1`,
+      [class_id, subject_id]
+    );
+    teacherId = subTeacher.rows[0]?.teacher_id || clsRec.rows[0].class_teacher_id;
+  }
+  if (!teacherId) {
+    const fallback = await query(`SELECT id FROM teachers WHERE institute_id=$1 AND status='active' ORDER BY created_at LIMIT 1`, [instId]);
     teacherId = fallback.rows[0]?.id;
   }
+  if (!teacherId) throw new AppError('Add at least one teacher before creating assignments', 400);
 
   const id = `asgn_${randomUUID().replace(/-/g, '').substring(0, 10)}`;
   await query(
     `INSERT INTO assignments (id, institute_id, class_id, subject_id, teacher_id, academic_year_id, title, description, instructions, due_date, total_marks, attachment_url, status, allow_late_submission)
      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
-    [id, instId, class_id, subject_id || null, teacherId, academic_year_id, title, description || null, instructions || null, due_date, total_marks || 100, attachment_url || null, status || 'draft', allow_late_submission !== undefined ? allow_late_submission : false]
+    [id, instId, class_id, subject_id, teacherId, academic_year_id, title, description || null, instructions || null, due_date, total_marks || 100, attachment_url || null, status || 'draft', allow_late_submission !== undefined ? allow_late_submission : false]
   );
 
   const { rows } = await query('SELECT * FROM assignments WHERE id=$1', [id]);
@@ -180,11 +214,11 @@ router.put('/:id', authorize('institute_admin', 'faculty', 'super_admin'), async
   const { title, description, instructions, class_id, subject_id, due_date, total_marks, status, attachment_url, allow_late_submission } = req.body;
   await query(
     `UPDATE assignments SET title=COALESCE($1,title), description=COALESCE($2,description), instructions=COALESCE($3,instructions),
-     class_id=COALESCE($4,class_id), subject_id=$5,
+     class_id=COALESCE($4,class_id), subject_id=COALESCE($5,subject_id),
      due_date=COALESCE($6,due_date), total_marks=COALESCE($7,total_marks), status=COALESCE($8,status),
      attachment_url=COALESCE($9,attachment_url), allow_late_submission=COALESCE($10,allow_late_submission), updated_at=NOW()
      WHERE id=$11 AND institute_id=$12`,
-    [title, description, instructions, class_id, subject_id || null, due_date, total_marks, status, attachment_url, allow_late_submission, req.params.id, instId]
+    [title, description, instructions, class_id, (subject_id && subject_id !== 'none') ? subject_id : null, due_date, total_marks, status, attachment_url, allow_late_submission, req.params.id, instId]
   );
 
   const { rows } = await query('SELECT * FROM assignments WHERE id=$1', [req.params.id]);
@@ -232,11 +266,22 @@ router.post('/:id/submit', authorize('student'), asyncHandler(async (req, res) =
   if (!sr.rows[0]) throw new AppError('Student profile not found', 404);
 
   const asgn = await query('SELECT * FROM assignments WHERE id=$1 AND institute_id=$2', [req.params.id, instId]);
-  if (!asgn.rows[0]) throw new AppError('Assignment not found', 404);
+  if (!asgn.rows[0] || asgn.rows[0].class_id !== sr.rows[0].class_id || asgn.rows[0].status === 'draft') {
+    throw new AppError('Assignment not found', 404);
+  }
+  if (asgn.rows[0].status === 'closed') throw new AppError('This assignment is closed for submissions', 400);
 
   const { submission_text, file_url } = req.body;
   const id = `sub_${randomUUID().replace(/-/g, '').substring(0, 10)}`;
-  const isLate = new Date() > new Date(asgn.rows[0].due_date);
+  // A date-only due date (stored as midnight UTC) means "by the end of that day" in India
+  const due = new Date(asgn.rows[0].due_date);
+  const deadline = (due.getUTCHours() === 0 && due.getUTCMinutes() === 0)
+    ? new Date(Date.UTC(due.getUTCFullYear(), due.getUTCMonth(), due.getUTCDate(), 18, 29, 59))
+    : due;
+  const isLate = new Date() > deadline;
+  if (isLate && !asgn.rows[0].allow_late_submission) {
+    throw new AppError('The due date has passed and late submissions are not allowed', 400);
+  }
 
   await query(
     `INSERT INTO assignment_submissions (id, assignment_id, student_id, submission_text, file_url, is_late, submitted_at)

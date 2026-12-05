@@ -22,7 +22,8 @@ import {
 import { Checkbox } from "@/components/ui/checkbox";
 import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
-import { getStudents, getClasses, updateStudent } from "@/lib/api";
+import { getStudents, getClasses, updateStudent, deleteStudent } from "@/lib/api";
+import { ConfirmDeleteDialog } from "@/components/ConfirmDeleteDialog";
 import { useAuth } from "@/contexts/AuthContext";
 import { useToast } from "@/hooks/use-toast";
 import { InstituteSelector } from "@/components/InstituteSelector";
@@ -53,6 +54,7 @@ export default function Students() {
   const [attendanceStudent, setAttendanceStudent] = useState<Student | null>(null);
   const [reportsStudent, setReportsStudent] = useState<Student | null>(null);
   const [linkParentStudent, setLinkParentStudent] = useState<Student | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<Student | null>(null);
   const [aiToggleLoading, setAiToggleLoading] = useState<Record<string, boolean>>({});
   const { toast } = useToast();
 
@@ -325,6 +327,11 @@ export default function Students() {
                             {student.parent_id ? 'Manage Parent Link' : 'Link Parent'}
                           </DropdownMenuItem>
                         )}
+                        {isRole('institute_admin', 'super_admin') && (
+                          <DropdownMenuItem className="text-destructive focus:text-destructive" onClick={() => setDeleteTarget(student)}>
+                            Delete Student
+                          </DropdownMenuItem>
+                        )}
                       </DropdownMenuContent>
                     </DropdownMenu>
                     )}
@@ -410,6 +417,17 @@ export default function Students() {
           onSuccess={() => { setLinkParentStudent(null); fetchData(); }}
         />
       )}
+      <ConfirmDeleteDialog
+        open={!!deleteTarget}
+        onOpenChange={(open) => { if (!open) setDeleteTarget(null); }}
+        title={`Delete ${deleteTarget?.name ?? 'student'}?`}
+        description="The student is removed from all lists and their login (and any linked parent's access to them) stops working. Fee and attendance history is kept."
+        onConfirm={(password) => deleteStudent(deleteTarget!.id, password)}
+        onDeleted={() => {
+          setSelectedIds(prev => { const next = new Set(prev); if (deleteTarget) next.delete(deleteTarget.id); return next; });
+          fetchData();
+        }}
+      />
     </DashboardLayout>
   );
 }

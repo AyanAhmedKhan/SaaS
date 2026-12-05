@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { ShieldCheck, ArrowLeft, User, Lock, Eye, EyeOff, Loader2, BookOpen, Crown, School, Building2, Wallet } from "lucide-react";
+import { ShieldCheck, ArrowLeft, User, Lock, Eye, EyeOff, Loader2, BookOpen, Crown, School, Wallet } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -25,13 +25,11 @@ export default function StaffLogin({ onBack }: StaffLoginProps) {
   const [selectedRole, setSelectedRole] = useState<UserRole>('institute_admin');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [instituteCode, setInstituteCode] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const { login } = useAuth();
   const navigate = useNavigate();
 
-  const needsInstituteCode = selectedRole !== 'super_admin';
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -39,19 +37,15 @@ export default function StaffLogin({ onBack }: StaffLoginProps) {
       toast.error('Please fill all fields');
       return;
     }
-    if (needsInstituteCode && !instituteCode.trim()) {
-      toast.error('Institute code is required');
-      return;
-    }
 
     setIsLoading(true);
     try {
-      const success = await login(email, password, needsInstituteCode ? instituteCode : undefined);
+      const success = await login(email, password);
       if (success) {
         toast.success('Welcome back!', { description: `Logged in as ${selectedRole.replace(/_/g, ' ')}` });
         navigate('/dashboard');
       } else {
-        toast.error('Login failed', { description: 'Invalid credentials or institute code' });
+        toast.error('Login failed', { description: 'Invalid email or password' });
       }
     } catch {
       toast.error('An error occurred');
@@ -122,25 +116,6 @@ export default function StaffLogin({ onBack }: StaffLoginProps) {
                 </div>
               </div>
 
-              {/* Institute Code — hidden for super_admin */}
-              {needsInstituteCode && (
-                <div className="space-y-2">
-                  <Label htmlFor="instituteCode" className="text-sm font-medium">Institute Code</Label>
-                  <div className="relative group">
-                    <Building2 className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground transition-colors group-focus-within:text-violet-500" />
-                    <Input
-                      id="instituteCode"
-                      type="text"
-                      placeholder="Enter your institute code"
-                      value={instituteCode}
-                      onChange={(e) => setInstituteCode(e.target.value.toUpperCase())}
-                      className="pl-10 h-12 rounded-xl border-border/50 focus:border-violet-400 transition-all duration-200 uppercase tracking-wider"
-                      required
-                    />
-                  </div>
-                </div>
-              )}
-
               <div className="space-y-2">
                 <Label htmlFor="email" className="text-sm font-medium">Email Address</Label>
                 <div className="relative group">
@@ -204,7 +179,7 @@ export default function StaffLogin({ onBack }: StaffLoginProps) {
           {import.meta.env.DEV && (
             <div className="text-center animate-fade-in" style={{ animationDelay: '300ms', opacity: 0 }}>
               <p className="text-xs text-muted-foreground/70">
-                Demo: admin@springfield.edu + <code className="bg-muted/80 px-1.5 py-0.5 rounded text-xs font-mono">demo123</code> • Code: <code className="bg-muted/80 px-1.5 py-0.5 rounded text-xs font-mono">SPRING01</code>
+                Demo: admin@springfield.edu + <code className="bg-muted/80 px-1.5 py-0.5 rounded text-xs font-mono">demo123</code>
               </p>
             </div>
           )}

@@ -97,11 +97,18 @@ router.post('/', authorize('institute_admin', 'faculty', 'super_admin'), asyncHa
   }
   if (!teacher_id && req.user.role === 'super_admin') teacher_id = req.body.teacher_id;
   if (!teacher_id && req.user.role === 'institute_admin') {
-    // admin can add remarks — use a generic system teacher or themselves
-    const adminTeacher = await query('SELECT id FROM teachers WHERE institute_id=$1 LIMIT 1', [instId]);
+    // Admin remark: credit the student's class teacher, else the first active teacher
+    const adminTeacher = await query(
+      `SELECT c.class_teacher_id AS id FROM students s JOIN classes c ON c.id = s.class_id
+       WHERE s.id = $1 AND c.class_teacher_id IS NOT NULL
+       UNION ALL
+       SELECT id FROM (SELECT id FROM teachers WHERE institute_id = $2 AND status = 'active' ORDER BY created_at LIMIT 1) t
+       LIMIT 1`,
+      [req.body.student_id, instId]
+    );
     teacher_id = adminTeacher.rows[0]?.id;
   }
-  if (!teacher_id) throw new AppError('Could not determine teacher_id', 400);
+  if (!teacher_id) throw new AppError('Add at least one teacher before writing remarks', 400);
 
   // Resolve academic_year_id if not provided
   let ayId = academic_year_id;

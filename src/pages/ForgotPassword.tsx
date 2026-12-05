@@ -10,7 +10,6 @@ import { toast } from "sonner";
 
 export default function ForgotPassword() {
   const [email, setEmail] = useState("");
-  const [instituteCode, setInstituteCode] = useState("");
   const [isLoading, setIsLoading] = useState(false);
   const [isSent, setIsSent] = useState(false);
 
@@ -23,7 +22,7 @@ export default function ForgotPassword() {
 
     setIsLoading(true);
     try {
-      await forgotPasswordApi(email.trim(), instituteCode.trim() || undefined);
+      await forgotPasswordApi(email.trim());
       setIsSent(true);
       toast.success("If the email exists, a reset link has been sent.");
     } catch (err) {
@@ -96,23 +95,6 @@ export default function ForgotPassword() {
                     autoFocus
                     className="h-11"
                   />
-                </div>
-
-                <div className="space-y-2">
-                  <Label htmlFor="instituteCode">
-                    Institute Code <span className="text-muted-foreground text-xs">(optional)</span>
-                  </Label>
-                  <Input
-                    id="instituteCode"
-                    type="text"
-                    placeholder="e.g. INST001"
-                    value={instituteCode}
-                    onChange={(e) => setInstituteCode(e.target.value.toUpperCase())}
-                    className="h-11"
-                  />
-                  <p className="text-xs text-muted-foreground">
-                    If your email is used across multiple institutes, specify the code.
-                  </p>
                 </div>
 
                 <Button

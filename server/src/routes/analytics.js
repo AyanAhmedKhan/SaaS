@@ -248,7 +248,7 @@ router.get('/fees/collection', asyncHandler(async (req, res) => {
             fs.amount * COUNT(DISTINCT s.id) AS expected,
             COUNT(DISTINCT fp.student_id) AS paying_students
             FROM fee_structures fs
-            LEFT JOIN fee_payments fp ON fp.fee_structure_id=fs.id AND fp.status='paid'
+            LEFT JOIN fee_payments fp ON fp.fee_structure_id=fs.id AND fp.status IN ('paid','partial')
             LEFT JOIN students s ON s.class_id=fs.class_id AND s.status='active'
             WHERE fs.institute_id=$1
             GROUP BY fs.fee_type, fs.amount
@@ -258,13 +258,13 @@ router.get('/fees/collection', asyncHandler(async (req, res) => {
         query(`SELECT DATE_TRUNC('month', fp.payment_date) AS month,
             SUM(fp.paid_amount) AS amount,
             COUNT(*) AS payment_count
-            FROM fee_payments fp WHERE fp.institute_id=$1 AND fp.status='paid'
+            FROM fee_payments fp WHERE fp.institute_id=$1 AND fp.status IN ('paid','partial')
             GROUP BY DATE_TRUNC('month', fp.payment_date)
             ORDER BY month DESC LIMIT 12`, [instId]),
 
         // Overall summary
         query(`SELECT
-            COALESCE(SUM(paid_amount) FILTER (WHERE status='paid'),0) AS total_collected,
+            COALESCE(SUM(paid_amount) FILTER (WHERE status IN ('paid','partial')),0) AS total_collected,
             COALESCE(SUM(paid_amount) FILTER (WHERE status='pending'),0) AS total_pending,
             COUNT(DISTINCT student_id) FILTER (WHERE status='paid') AS students_paid,
             COUNT(DISTINCT student_id) FILTER (WHERE status='pending') AS students_pending
@@ -290,15 +290,15 @@ router.get('/fees/defaulters', asyncHandler(async (req, res) => {
     const { rows } = await query(`
         SELECT s.id, s.name, s.roll_number, c.name AS class_name, c.section,
             SUM(fs.amount) AS total_due,
-            COALESCE(SUM(fp.paid_amount) FILTER (WHERE fp.status='paid'), 0) AS total_paid,
-            SUM(fs.amount) - COALESCE(SUM(fp.paid_amount) FILTER (WHERE fp.status='paid'), 0) AS pending_amount
+            COALESCE(SUM(fp.paid_amount) FILTER (WHERE fp.status IN ('paid','partial')), 0) AS total_paid,
+            SUM(fs.amount) - COALESCE(SUM(fp.paid_amount) FILTER (WHERE fp.status IN ('paid','partial')), 0) AS pending_amount
         FROM students s
         JOIN classes c ON s.class_id=c.id
         JOIN fee_structures fs ON fs.class_id=c.id AND fs.institute_id=$1 AND fs.is_active=true
         LEFT JOIN fee_payments fp ON fp.student_id=s.id AND fp.fee_structure_id=fs.id
         WHERE s.institute_id=$1 AND s.status='active'
         GROUP BY s.id, s.name, s.roll_number, c.name, c.section
-        HAVING SUM(fs.amount) > COALESCE(SUM(fp.paid_amount) FILTER (WHERE fp.status='paid'), 0)
+        HAVING SUM(fs.amount) > COALESCE(SUM(fp.paid_amount) FILTER (WHERE fp.status IN ('paid','partial')), 0)
         ORDER BY pending_amount DESC
         LIMIT 50
     `, [instId]);
@@ -482,7 +482,7 @@ router.get('/audit-trail', asyncHandler(async (req, res) => {
     if (entity_type) { params.push(entity_type); sql += ` AND al.entity_type=$${params.length}`; }
     if (user_id) { params.push(user_id); sql += ` AND al.user_id=$${params.length}`; }
 
-    const countSql = sql.replace(/SELECT al\.\*.*?FROM/, 'SELECT COUNT(*) FROM');
+    const countSql = sql.replace(/SELECT al\.\*[\s\S]*?FROM/, 'SELECT COUNT(*) FROM');
     sql += ` ORDER BY al.created_at DESC LIMIT $${params.length + 1} OFFSET $${params.length + 2}`;
     params.push(parseInt(limit), offset);
 

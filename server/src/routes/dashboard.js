@@ -19,10 +19,14 @@ router.get('/stats', authorize('super_admin', 'institute_admin'), asyncHandler(a
     query("SELECT COUNT(*) AS c FROM users WHERE institute_id=$1 AND role='parent' AND is_active=true", [instId]),
     query(`SELECT ROUND(COUNT(*) FILTER (WHERE status='present')::NUMERIC*100/NULLIF(COUNT(*),0),1) AS avg
            FROM attendance_records WHERE institute_id=$1`, [instId]),
-    query(`SELECT COALESCE(SUM(fs.amount)-SUM(COALESCE(fp.total_paid,0)),0) AS pending
-           FROM fee_structures fs
-           LEFT JOIN (SELECT fee_structure_id, SUM(paid_amount) AS total_paid FROM fee_payments WHERE institute_id=$1 AND status='paid' GROUP BY fee_structure_id) fp ON fp.fee_structure_id=fs.id
-           WHERE fs.institute_id=$1`, [instId]),
+    // Pending = what every active student still owes on each fee that applies to them
+    query(`SELECT COALESCE(SUM(GREATEST(fs.amount - COALESCE(paid.total_paid,0), 0)),0) AS pending
+           FROM students s
+           JOIN fee_structures fs ON (fs.class_id = s.class_id OR fs.class_id IS NULL) AND fs.institute_id=$1 AND COALESCE(fs.is_active, true)
+           LEFT JOIN (SELECT student_id, fee_structure_id, SUM(paid_amount) AS total_paid FROM fee_payments
+                      WHERE institute_id=$1 AND status IN ('paid','partial') GROUP BY student_id, fee_structure_id) paid
+             ON paid.student_id=s.id AND paid.fee_structure_id=fs.id
+           WHERE s.institute_id=$1 AND s.status='active'`, [instId]),
     query("SELECT COUNT(*) AS c FROM notices WHERE institute_id=$1 AND created_at >= CURRENT_DATE", [instId]),
   ]);
 
@@ -166,7 +170,7 @@ router.get('/student', authorize('student', 'super_admin'), asyncHandler(async (
       [student.id, instId]
     ),
     query(
-      `SELECT er.*, e.name AS exam_name, sub.name AS subject_name
+      `SELECT er.*, e.name AS exam_name, sub.name AS subject_name, e.total_marks, e.total_marks AS max_marks, e.exam_date
        FROM exam_results er
        JOIN exams e ON er.exam_id=e.id
        LEFT JOIN subjects sub ON e.subject_id=sub.id
@@ -185,8 +189,9 @@ router.get('/student', authorize('student', 'super_admin'), asyncHandler(async (
       [student.id, student.class_id, instId]
     ),
     query(
-      `SELECT tr.*, u.name AS teacher_name FROM teacher_remarks tr
-       JOIN users u ON tr.teacher_id=(SELECT user_id FROM teachers WHERE id=tr.teacher_id)
+      `SELECT tr.*, COALESCE(u.name, t.name) AS teacher_name FROM teacher_remarks tr
+       LEFT JOIN teachers t ON t.id = tr.teacher_id
+       LEFT JOIN users u ON u.id = t.user_id
        WHERE tr.student_id=$1 AND tr.institute_id=$2 ORDER BY tr.created_at DESC LIMIT 5`,
       [student.id, instId]
     ),
@@ -248,13 +253,16 @@ router.get('/parent', authorize('parent', 'super_admin'), asyncHandler(async (re
         [child.id, child.class_id, instId]),
       // Fee payment summary
       query(
-        `SELECT 
+        `SELECT
            COUNT(*) AS total_fees,
-           COUNT(*) FILTER (WHERE status='paid') AS paid_count,
-           COALESCE(SUM(paid_amount) FILTER (WHERE status='paid'), 0) AS total_paid,
-           COALESCE(SUM(amount - COALESCE(paid_amount,0)) FILTER (WHERE status IN ('pending','partial')), 0) AS pending_amount
-         FROM fee_payments WHERE student_id=$1 AND institute_id=$2`,
-        [child.id, instId]),
+           COUNT(*) FILTER (WHERE COALESCE(p.paid,0) >= fs.amount) AS paid_count,
+           COALESCE(SUM(p.paid), 0) AS total_paid,
+           COALESCE(SUM(GREATEST(fs.amount - COALESCE(p.paid,0), 0)), 0) AS pending_amount
+         FROM fee_structures fs
+         LEFT JOIN (SELECT fee_structure_id, SUM(paid_amount) AS paid FROM fee_payments
+                    WHERE student_id=$1 AND status IN ('paid','partial') GROUP BY fee_structure_id) p ON p.fee_structure_id=fs.id
+         WHERE fs.institute_id=$2 AND (fs.class_id=$3 OR fs.class_id IS NULL) AND COALESCE(fs.is_active, true)`,
+        [child.id, instId, child.class_id]),
       // Upcoming exams
       query(
         `SELECT e.id, e.name, e.exam_date, sub.name AS subject_name, e.syllabus_topics
