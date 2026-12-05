@@ -19,7 +19,8 @@ import { ManageTimetableDialog } from "@/components/timetable/ManageTimetableDia
 import { InstituteSelector } from "@/components/InstituteSelector";
 import type { Institute } from "@/types";
 
-const DAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+// day_of_week convention (ManageTimetableDialog, seed, StudentDashboard): 0 = Monday ... 6 = Sunday
+const DAY_NAMES = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
 
 export default function Timetable() {
   const { isRole } = useAuth();
@@ -33,6 +34,7 @@ export default function Timetable() {
 
   const isSuperAdmin = isRole('super_admin');
   const showClassFilter = isRole('super_admin', 'institute_admin', 'faculty');
+  const canManage = isRole('super_admin', 'institute_admin'); // timetable save routes are admin-only
   const isStudent = isRole('student');
   const isParent = isRole('parent');
   const isViewOnly = isStudent || isParent;
@@ -71,7 +73,7 @@ export default function Timetable() {
       const [ttRes, clsRes, examRes] = await Promise.all([
         getTimetable(params),
         showClassFilter ? getClasses(isSuperAdmin && selectedInstituteId ? { institute_id: selectedInstituteId } : undefined) : Promise.resolve(null),
-        getExams({ ...params, status: "scheduled" }),
+        getExams({ ...params, status: "upcoming" }),
       ]);
 
       if (ttRes.success && ttRes.data) {
@@ -97,7 +99,7 @@ export default function Timetable() {
 
   // First initialize all 7 days for a complete week view if we have data
   if (entries.length > 0 || exams.length > 0) {
-    for (let i = 1; i <= 6; i++) dayMap.set(i, { periods: [], exams: [] }); // Mon-Sat
+    for (let i = 0; i <= 5; i++) dayMap.set(i, { periods: [], exams: [] }); // Mon-Sat
   }
 
   entries.forEach(e => {
@@ -109,10 +111,7 @@ export default function Timetable() {
   exams.forEach(e => {
     if (e.exam_date) {
       const date = new Date(e.exam_date);
-      const dayOfWeek = date.getDay(); // 0 is Sunday, 1 is Monday ...
-
-      // We map Sunday (0) to 7 or keep as 0 depending on convention. 
-      // The DB uses 0-6. Let's stick with JS Date getDay (0-6).
+      const dayOfWeek = (date.getDay() + 6) % 7; // JS 0=Sunday -> schema 0=Monday
       const list = dayMap.get(dayOfWeek) || { periods: [], exams: [] };
       list.exams.push(e);
       dayMap.set(dayOfWeek, list);
@@ -120,12 +119,7 @@ export default function Timetable() {
   });
 
   // Sorted unique days
-  const days = Array.from(dayMap.keys()).sort((a, b) => {
-    // Sort Monday (1) to Sunday (0 -> 7)
-    const sortA = a === 0 ? 7 : a;
-    const sortB = b === 0 ? 7 : b;
-    return sortA - sortB;
-  });
+  const days = Array.from(dayMap.keys()).sort((a, b) => a - b); // Monday (0) .. Sunday (6)
 
   // All unique periods across all days for table header alignment
   const allPeriods = Array.from(new Set(entries.map(e => e.period_number))).sort((a, b) => a - b);
@@ -167,7 +161,7 @@ export default function Timetable() {
                 </SelectContent>
               </Select>
             )}
-            {showClassFilter && classFilter !== "all" && (!isSuperAdmin || selectedInstituteId) && (
+            {canManage && classFilter !== "all" && (!isSuperAdmin || selectedInstituteId) && (
               <Button onClick={() => setShowManage(true)} className="shrink-0 rounded-xl bg-gradient-to-r from-primary to-blue-600 hover:from-primary/90 hover:to-blue-600/90 shadow-md">
                 <Settings2 className="h-4 w-4 mr-2" />
                 Manage Timetable
@@ -418,10 +412,10 @@ export default function Timetable() {
         )}
       </div>
 
-      {showManage && classFilter !== "all" && (
+      {canManage && showManage && classFilter !== "all" && (
         <ManageTimetableDialog
           classId={classFilter}
-          className={classes.find(c => c.id === classFilter)?.name + " " + classes.find(c => c.id === classFilter)?.section || ""}
+          className={(() => { const c = classes.find(c => c.id === classFilter); return c ? `${c.name} ${c.section}` : ""; })()}
           initialEntries={entries}
           open={showManage}
           onOpenChange={setShowManage}

@@ -1,4 +1,5 @@
 import jwt from 'jsonwebtoken';
+import bcrypt from 'bcryptjs';
 import { AppError } from './errorHandler.js';
 import { query } from '../db/connection.js';
 
@@ -117,6 +118,23 @@ export function authenticateOptional(req, res, next) {
     } catch (error) {
         // Ignore invalid/expired token in optional mode and continue as guest
         next();
+    }
+}
+
+// Destructive actions (deleting students, teachers, subjects) need the signed-in
+// user's own password in the request body as { password }. A wrong password is a
+// 403, not a 401, so the client does not treat it as an expired session.
+export async function requirePasswordConfirmation(req, res, next) {
+    try {
+        const password = req.body?.password;
+        if (!password) throw new AppError('Enter your password to confirm this action.', 400);
+
+        const { rows } = await query('SELECT password_hash FROM users WHERE id = $1', [req.user.id]);
+        const matches = rows[0] && await bcrypt.compare(password, rows[0].password_hash);
+        if (!matches) throw new AppError('Incorrect password. Nothing was deleted.', 403);
+        next();
+    } catch (error) {
+        next(error);
     }
 }
 

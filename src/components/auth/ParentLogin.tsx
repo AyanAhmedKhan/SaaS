@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useNavigate, Link } from "react-router-dom";
-import { Users, ArrowLeft, Mail, Lock, Eye, EyeOff, Loader2, ShieldCheck, Building2 } from "lucide-react";
+import { Users, ArrowLeft, Mail, Lock, Eye, EyeOff, Loader2, ShieldCheck } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -15,7 +15,6 @@ interface ParentLoginProps {
 export default function ParentLogin({ onBack }: ParentLoginProps) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [instituteCode, setInstituteCode] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const { login } = useAuth();
@@ -27,19 +26,15 @@ export default function ParentLogin({ onBack }: ParentLoginProps) {
       toast.error('Please fill all fields');
       return;
     }
-    if (!instituteCode.trim()) {
-      toast.error('Institute code is required');
-      return;
-    }
 
     setIsLoading(true);
     try {
-      const success = await login(email, password, instituteCode);
+      const success = await login(email, password);
       if (success) {
         toast.success('Welcome!', { description: 'Logged in as Parent' });
         navigate('/dashboard');
       } else {
-        toast.error('Login failed', { description: 'Invalid email, password, or institute code' });
+        toast.error('Login failed', { description: 'Invalid email or password' });
       }
     } catch {
       toast.error('An error occurred');
@@ -95,25 +90,6 @@ export default function ParentLogin({ onBack }: ParentLoginProps) {
           {/* Login Form Card */}
           <div className="bg-white dark:bg-slate-800/80 rounded-2xl border border-border shadow-xl shadow-emerald-500/5 p-6">
             <form onSubmit={handleLogin} className="space-y-4">
-              {/* Institute Code */}
-              <div className="space-y-2">
-                <Label htmlFor="instituteCode" className="text-sm font-medium">Institute Code</Label>
-                <div className="relative">
-                  <Building2 className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-                  <Input
-                    id="instituteCode"
-                    type="text"
-                    placeholder="Enter your institute code"
-                    value={instituteCode}
-                    onChange={(e) => setInstituteCode(e.target.value.toUpperCase())}
-                    className="pl-10 h-12 rounded-xl uppercase tracking-wider"
-                    required
-                  />
-                </div>
-                <p className="text-xs text-muted-foreground">
-                  Enter the institute code provided by your child's school
-                </p>
-              </div>
 
               {/* Email */}
               <div className="space-y-2">
@@ -189,7 +165,7 @@ export default function ParentLogin({ onBack }: ParentLoginProps) {
           {/* Demo hint - only visible in development */}
           {import.meta.env.DEV && (
             <p className="text-center text-xs text-muted-foreground">
-              Demo: ramesh.sharma@gmail.com / demo123 / SPRING01
+              Demo: ramesh.sharma@gmail.com / demo123
             </p>
           )}
         </div>

@@ -8,6 +8,10 @@ dotenv.config({ path: path.join(__dirname, '..', '..', '.env') });
 
 const { Pool } = pg;
 
+// Return DATE columns as plain 'YYYY-MM-DD' strings. By default pg makes them a JS Date at
+// the server's local midnight, which shifts the day when serialised to JSON outside UTC.
+pg.types.setTypeParser(1082, value => value);
+
 let pool = null;
 
 export function getPool() {

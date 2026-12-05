@@ -7,7 +7,6 @@ import { Switch } from "@/components/ui/switch";
 import { Badge } from "@/components/ui/badge";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { useToast } from "@/hooks/use-toast";
-import { useAuth } from "@/contexts/AuthContext";
 import {
     getAccountants, createAccountant, updateAccountant, resetAccountantPassword,
     type AccountantUser,
@@ -24,7 +23,7 @@ function errorMessage(err: unknown, fallback: string) {
 /** Institute admin: create and manage logins for the accounts section. */
 export function AccountantLogins() {
     const { toast } = useToast();
-    const { institute } = useAuth();
+
 
     const [accountants, setAccountants] = useState<AccountantUser[]>([]);
     const [loading, setLoading] = useState(true);
@@ -215,12 +214,9 @@ export function AccountantLogins() {
                     </ul>
                 )}
 
-                {institute?.code && (
-                    <p className="text-xs text-muted-foreground border-t pt-3">
-                        They sign in from <span className="font-medium">Staff / Admin → Accounts</span> with institute code{" "}
-                        <code className="bg-muted px-1.5 py-0.5 rounded font-mono">{institute.code}</code>.
-                    </p>
-                )}
+                <p className="text-xs text-muted-foreground border-t pt-3">
+                    They sign in from <span className="font-medium">Staff / Admin → Accounts</span> with their email and password.
+                </p>
             </CardContent>
 
             <Dialog open={!!resetFor} onOpenChange={open => { if (!open) setResetFor(null); }}>

@@ -94,6 +94,9 @@ router.get('/summary', asyncHandler(async (req, res) => {
 
   if (class_id) { params.push(class_id); conditions += ` AND s.class_id = $${params.length}`; }
   if (student_id) { params.push(student_id); conditions += ` AND s.id = $${params.length}`; }
+  // Students see only themselves, parents only their children
+  if (req.user.role === 'student') { params.push(req.user.id); conditions += ` AND s.user_id = $${params.length}`; }
+  if (req.user.role === 'parent') { params.push(req.user.id); conditions += ` AND s.parent_id = $${params.length}`; }
 
   let dateCondition = '';
   if (from_date) { params.push(from_date); dateCondition += ` AND ar.date >= $${params.length}`; }
@@ -123,13 +126,17 @@ router.get('/subject-wise', asyncHandler(async (req, res) => {
   const instId = req.user.role === 'super_admin' ? req.query.institute_id : req.instituteId;
   let { student_id } = req.query;
 
-  // Auto-scope for student role
-  if (!student_id && req.user.role === 'student') {
+  // Students always get their own record
+  if (req.user.role === 'student') {
     const sr = await query('SELECT id FROM students WHERE user_id = $1 AND institute_id = $2', [req.user.id, instId]);
-    if (sr.rows[0]) { student_id = sr.rows[0].id; }
+    student_id = sr.rows[0]?.id;
   }
 
   if (!student_id) throw new AppError('student_id query param required', 400);
+  if (req.user.role === 'parent') {
+    const own = await query('SELECT 1 FROM students WHERE id = $1 AND parent_id = $2', [student_id, req.user.id]);
+    if (!own.rows[0]) throw new AppError('Access denied', 403);
+  }
 
   const { rows } = await query(
     `SELECT sub.name AS subject_name, sub.id AS subject_id,

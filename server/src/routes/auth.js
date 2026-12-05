@@ -2,7 +2,7 @@ import { Router } from 'express';
 import bcrypt from 'bcryptjs';
 import { randomUUID, randomBytes } from 'crypto';
 import { query, getClient } from '../db/connection.js';
-import { generateToken, generateRefreshToken, authenticate, logAudit } from '../middleware/auth.js';
+import { generateToken, generateRefreshToken, authenticate, authorize, logAudit } from '../middleware/auth.js';
 import { AppError, asyncHandler } from '../middleware/errorHandler.js';
 import { sendPasswordResetEmail, sendWelcomeEmail, logEmailNotification } from '../services/email.js';
 import { sendPasswordResetWhatsApp, logWhatsAppNotification } from '../services/whatsapp.js';
@@ -36,15 +36,21 @@ router.post('/login', asyncHandler(async (req, res) => {
 
         sql += ' AND u.is_active = true';
 
+        sql += ' ORDER BY u.created_at';
         result = await query(sql, params);
-        const user = result.rows[0];
 
-        if (!user) {
-            throw new AppError('Invalid email or password', 401);
+        // The login screens no longer ask for an institute code (single institute),
+        // so one email can match more than one account (e.g. leftover data in another
+        // institute). Use the first account whose password matches.
+        let user = null;
+        for (const candidate of result.rows) {
+            if (await bcrypt.compare(password, candidate.password_hash)) {
+                user = candidate;
+                break;
+            }
         }
 
-        const isValidPassword = await bcrypt.compare(password, user.password_hash);
-        if (!isValidPassword) {
+        if (!user) {
             throw new AppError('Invalid email or password', 401);
         }
 
@@ -80,8 +86,9 @@ router.post('/login', asyncHandler(async (req, res) => {
     }
 }));
 
-// POST /api/auth/register (for super_admin to create institutes, or institute_admin to create users)
-router.post('/register', asyncHandler(async (req, res) => {
+// POST /api/auth/register (super admin only; no UI uses it. Left open, anyone could
+// join the institute as an admin or attach themselves to students as a parent.)
+router.post('/register', authenticate, authorize('super_admin'), asyncHandler(async (req, res) => {
     let { name, email, password, role, institute_code, institute_name } = req.body;
 
     if (!name || !email || !password || !role) {

@@ -15,6 +15,8 @@ import { Switch } from "@/components/ui/switch";
 import { createAssignment, updateAssignment } from "@/lib/api";
 import type { Assignment, Class, Subject } from "@/types";
 import { Loader2 } from "lucide-react";
+import { toast } from "sonner";
+import { format } from "date-fns";
 
 interface AssignmentDialogProps {
   open: boolean;
@@ -55,8 +57,8 @@ export function AssignmentDialog({
         description: assignment.description || "",
         instructions: assignment.instructions || "",
         class_id: assignment.class_id || "",
-        subject_id: assignment.subject_id || "none",
-        due_date: assignment.due_date ? assignment.due_date.split('T')[0] : "",
+        subject_id: assignment.subject_id || "",
+        due_date: assignment.due_date ? format(new Date(assignment.due_date), 'yyyy-MM-dd') : "", // local date, not UTC
         total_marks: String(assignment.total_marks || 100),
         attachment_url: assignment.attachment_url || "",
         status: assignment.status || "draft",
@@ -68,7 +70,7 @@ export function AssignmentDialog({
         description: "",
         instructions: "",
         class_id: "",
-        subject_id: "none",
+        subject_id: "",
         due_date: "",
         total_marks: "100",
         attachment_url: "",
@@ -80,12 +82,15 @@ export function AssignmentDialog({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!formData.class_id || !formData.subject_id) {
+      toast.error("Please select both a class and a subject.");
+      return;
+    }
     setLoading(true);
 
     try {
       const payload = {
         ...formData,
-        subject_id: formData.subject_id === "none" ? null : formData.subject_id,
         total_marks: parseInt(formData.total_marks),
         status: formData.status as "draft" | "published" | "closed",
       };
@@ -99,7 +104,7 @@ export function AssignmentDialog({
       onSuccess();
       onOpenChange(false);
     } catch (error) {
-      console.error("Failed to save assignment:", error);
+      toast.error(error instanceof Error ? error.message : "Failed to save assignment");
     } finally {
       setLoading(false);
     }
@@ -146,16 +151,16 @@ export function AssignmentDialog({
             </div>
 
             <div className="space-y-2">
-              <Label htmlFor="subject_id">Subject</Label>
+              <Label htmlFor="subject_id">Subject *</Label>
               <Select
                 value={formData.subject_id}
                 onValueChange={(value) => setFormData({ ...formData, subject_id: value })}
+                required
               >
                 <SelectTrigger>
                   <SelectValue placeholder="Select subject" />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="none">None</SelectItem>
                   {subjects.map(sub => (
                     <SelectItem key={sub.id} value={sub.id}>
                       {sub.name}

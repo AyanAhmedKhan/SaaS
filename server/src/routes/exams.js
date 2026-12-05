@@ -26,7 +26,7 @@ function invalidateCache(examId) {
 // GET /api/exams — list exams
 router.get('/', asyncHandler(async (req, res) => {
   const instId = req.user.role === 'super_admin' ? req.query.institute_id : req.instituteId;
-  const { academic_year_id, exam_type, class_id, status, page = '1', limit = '20' } = req.query;
+  const { academic_year_id, exam_type, class_id, status, search, page = '1', limit = '20' } = req.query;
   const offset = (parseInt(page) - 1) * parseInt(limit);
   const params = [instId];
 
@@ -38,13 +38,27 @@ router.get('/', asyncHandler(async (req, res) => {
   if (academic_year_id) { params.push(academic_year_id); whereSql += ` AND e.academic_year_id = $${params.length}`; }
   if (exam_type) { params.push(exam_type); whereSql += ` AND e.exam_type = $${params.length}`; }
   if (class_id) { params.push(class_id); whereSql += ` AND e.class_id = $${params.length}`; }
-  if (status) { params.push(status); whereSql += ` AND ${statusExpr} = $${params.length}`; }
+  if (status === 'scheduled') {
+    whereSql += ` AND ${statusExpr} IN ('upcoming','ongoing')`;
+  } else if (status) { params.push(status); whereSql += ` AND ${statusExpr} = $${params.length}`; }
+  if (search) { params.push(`%${search}%`); whereSql += ` AND e.name ILIKE $${params.length}`; }
 
-  let sql = `SELECT e.*, ay.name AS academic_year,
+  // Students and parents only see their own class(es)
+  if (req.user.role === 'student') {
+    params.push(req.user.id);
+    whereSql += ` AND e.class_id IN (SELECT class_id FROM students WHERE user_id = $${params.length})`;
+  } else if (req.user.role === 'parent') {
+    params.push(req.user.id);
+    whereSql += ` AND e.class_id IN (SELECT class_id FROM students WHERE parent_id = $${params.length})`;
+  }
+
+  let sql = `SELECT e.*, ay.name AS academic_year, c.name AS class_name, c.section, sub.name AS subject_name,
              (SELECT COUNT(*) FROM exam_results er WHERE er.exam_id = e.id) AS result_count,
              ${statusExpr} AS status
              FROM exams e
              LEFT JOIN academic_years ay ON e.academic_year_id = ay.id
+             LEFT JOIN classes c ON e.class_id = c.id
+             LEFT JOIN subjects sub ON e.subject_id = sub.id
              ${whereSql}`;
 
   const countSql = `SELECT COUNT(*) FROM exams e ${whereSql}`;
@@ -62,8 +76,8 @@ router.get('/', asyncHandler(async (req, res) => {
       exams: dataRes.rows,
       pagination: {
         page: parseInt(page), limit: parseInt(limit),
-        total: parseInt(countRes.rows[0].count),
-        totalPages: Math.ceil(parseInt(countRes.rows[0].count) / parseInt(limit)),
+        total: parseInt(countRes.rows[0]?.count ?? 0),
+        totalPages: Math.ceil(parseInt(countRes.rows[0]?.count ?? 0) / parseInt(limit)),
       },
     },
   });
@@ -74,9 +88,11 @@ router.get('/:id', asyncHandler(async (req, res) => {
   const instId = req.user.role === 'super_admin' ? req.query.institute_id : req.instituteId;
 
   const exam = await query(
-    `SELECT e.*, ay.name AS academic_year,
+    `SELECT e.*, ay.name AS academic_year, c.name AS class_name, c.section, sub.name AS subject_name,
        CASE WHEN e.exam_date::date > CURRENT_DATE THEN 'upcoming' WHEN e.exam_date::date = CURRENT_DATE THEN 'ongoing' ELSE 'completed' END AS status
      FROM exams e LEFT JOIN academic_years ay ON e.academic_year_id = ay.id
+     LEFT JOIN classes c ON e.class_id = c.id
+     LEFT JOIN subjects sub ON e.subject_id = sub.id
      WHERE e.id = $1 AND e.institute_id = $2`,
     [req.params.id, instId]
   );
@@ -91,8 +107,9 @@ router.get('/:id', asyncHandler(async (req, res) => {
      LEFT JOIN subjects sub ON e2.subject_id = sub.id
      JOIN classes c ON s.class_id = c.id
      WHERE er.exam_id = $1 AND er.institute_id = $2
+       AND ($3::text IS NULL OR s.user_id = $3 OR s.parent_id = $3)
      ORDER BY sub.name, s.roll_number`,
-    [req.params.id, instId]
+    [req.params.id, instId, ['student', 'parent'].includes(req.user.role) ? req.user.id : null]
   );
 
   res.json({ success: true, data: { exam: exam.rows[0], results: results.rows } });
@@ -101,8 +118,18 @@ router.get('/:id', asyncHandler(async (req, res) => {
 // POST /api/exams — create exam
 router.post('/', authorize('institute_admin', 'faculty', 'super_admin'), asyncHandler(async (req, res) => {
   const instId = req.user.role === 'super_admin' ? req.body.institute_id : req.instituteId;
-  const { name, exam_type, class_id, academic_year_id, subject_id, exam_date, total_marks, passing_marks, weightage } = req.body;
+  const { name, exam_type, class_id, exam_date, total_marks, passing_marks, weightage } = req.body;
+  const subject_id = req.body.subject_id && req.body.subject_id !== 'none' ? req.body.subject_id : null;
   if (!name || !exam_type || !class_id) throw new AppError('name, exam_type, class_id required', 400);
+
+  // The exam belongs to the class's academic year
+  const cls = await query('SELECT academic_year_id FROM classes WHERE id=$1 AND institute_id=$2', [class_id, instId]);
+  if (!cls.rows[0]) throw new AppError('Class not found', 404);
+  const academic_year_id = req.body.academic_year_id || cls.rows[0].academic_year_id;
+  if (subject_id) {
+    const sub = await query('SELECT 1 FROM subjects WHERE id=$1 AND institute_id=$2', [subject_id, instId]);
+    if (!sub.rows[0]) throw new AppError('Subject not found', 404);
+  }
 
   // Enforce dynamic manage_exams permission for faculty
   if (req.user.role === 'faculty') {
@@ -131,7 +158,7 @@ router.post('/', authorize('institute_admin', 'faculty', 'super_admin'), asyncHa
   await query(
     `INSERT INTO exams (id, institute_id, name, exam_type, class_id, academic_year_id, subject_id, exam_date, total_marks, passing_marks, weightage, created_by, status)
      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'scheduled')`,
-    [id, instId, name, exam_type, class_id, academic_year_id || null, subject_id || null, exam_date || null, total_marks || 100, passing_marks || 33, weightage || 1.0, req.user.id]
+    [id, instId, name, exam_type, class_id, academic_year_id, subject_id, exam_date || null, total_marks || 100, passing_marks || 33, weightage || 1.0, req.user.id]
   );
 
   const { rows } = await query('SELECT * FROM exams WHERE id=$1', [id]);
@@ -142,10 +169,11 @@ router.post('/', authorize('institute_admin', 'faculty', 'super_admin'), asyncHa
 // PUT /api/exams/:id — update exam
 router.put('/:id', authorize('institute_admin', 'faculty', 'super_admin'), asyncHandler(async (req, res) => {
   const instId = req.user.role === 'super_admin' ? req.body.institute_id : req.instituteId;
-  const existing = await query('SELECT id, class_id FROM exams WHERE id=$1 AND institute_id=$2', [req.params.id, instId]);
+  const existing = await query('SELECT id, class_id, subject_id FROM exams WHERE id=$1 AND institute_id=$2', [req.params.id, instId]);
   if (!existing.rows[0]) throw new AppError('Exam not found', 404);
 
-  const { name, exam_type, exam_date, subject_id, total_marks, passing_marks, weightage, status } = req.body;
+  const { name, exam_type, exam_date, total_marks, passing_marks, weightage, status } = req.body;
+  const subject_id = req.body.subject_id && req.body.subject_id !== 'none' ? req.body.subject_id : null;
 
   // Enforce dynamic manage_exams permission for faculty
   if (req.user.role === 'faculty') {
@@ -155,14 +183,16 @@ router.put('/:id', authorize('institute_admin', 'faculty', 'super_admin'), async
 
     if (hasGlobalPermission) {
       allowed = true;
-    } else if (subject_id) {
+    } else if (existing.rows[0].subject_id) {
+      // Must teach the exam's current subject (and the new one, if changing it)
       const { rows: tRows } = await query('SELECT id FROM teachers WHERE user_id=$1 AND institute_id=$2', [req.user.id, instId]);
       if (tRows[0]) {
+        const subjects = [...new Set([existing.rows[0].subject_id, subject_id].filter(Boolean))];
         const { rows } = await query(
-          'SELECT 1 FROM teacher_assignments WHERE teacher_id = $1 AND class_id = $2 AND subject_id = $3',
-          [tRows[0].id, classId, subject_id]
+          'SELECT DISTINCT subject_id FROM teacher_assignments WHERE teacher_id = $1 AND class_id = $2 AND subject_id = ANY($3)',
+          [tRows[0].id, classId, subjects]
         );
-        if (rows.length > 0) allowed = true;
+        if (rows.length === subjects.length) allowed = true;
       }
     }
 

@@ -27,7 +27,8 @@ import {
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
-import { getSubjects, createSubject, updateSubject } from "@/lib/api";
+import { getSubjects, createSubject, updateSubject, deleteSubject } from "@/lib/api";
+import { ConfirmDeleteDialog } from "@/components/ConfirmDeleteDialog";
 import { useAuth } from "@/contexts/AuthContext";
 import { useToast } from "@/hooks/use-toast";
 import type { Subject } from "@/types";
@@ -256,6 +257,7 @@ export default function Subjects() {
     const [error, setError] = useState<string | null>(null);
     const [searchQuery, setSearchQuery] = useState("");
     const [editSubject, setEditSubject] = useState<Subject | null>(null);
+    const [deleteTarget, setDeleteTarget] = useState<Subject | null>(null);
 
     const isSuperAdmin = isRole('super_admin');
     const canManage = isRole('super_admin', 'institute_admin');
@@ -424,12 +426,13 @@ export default function Subjects() {
                                             {canManage && (
                                                 <DropdownMenu>
                                                     <DropdownMenuTrigger asChild>
-                                                        <Button variant="ghost" size="icon" className="h-7 w-7 opacity-0 group-hover:opacity-100 transition-opacity">
+                                                        <Button variant="ghost" size="icon" className="h-7 w-7 sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100 transition-opacity" aria-label="Subject actions">
                                                             <MoreVertical className="h-3.5 w-3.5" />
                                                         </Button>
                                                     </DropdownMenuTrigger>
                                                     <DropdownMenuContent align="end">
                                                         <DropdownMenuItem onClick={() => setEditSubject(subject)}>Edit Subject</DropdownMenuItem>
+                                                        <DropdownMenuItem className="text-destructive focus:text-destructive" onClick={() => setDeleteTarget(subject)}>Delete Subject</DropdownMenuItem>
                                                     </DropdownMenuContent>
                                                 </DropdownMenu>
                                             )}
@@ -470,6 +473,14 @@ export default function Subjects() {
                     onSuccess={fetchData}
                 />
             )}
+            <ConfirmDeleteDialog
+                open={!!deleteTarget}
+                onOpenChange={(open) => { if (!open) setDeleteTarget(null); }}
+                title={`Delete ${deleteTarget?.name ?? 'subject'}?`}
+                description="This permanently removes the subject, its class links, teacher assignments, timetable slots and syllabus topics. Subjects with exams or attendance already recorded can't be deleted; mark them Inactive instead."
+                onConfirm={(password) => deleteSubject(deleteTarget!.id, password)}
+                onDeleted={fetchData}
+            />
         </DashboardLayout>
     );
 }

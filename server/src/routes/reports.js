@@ -19,7 +19,7 @@ router.get('/exam-results', asyncHandler(async (req, res) => {
   let sql = `SELECT er.*, s.name AS student_name, s.roll_number,
              c.name AS class_name, c.section,
              sub.name AS subject_name, e.name AS exam_name, e.exam_type,
-             e.exam_date
+             e.exam_date, e.total_marks, e.total_marks AS max_marks, e.passing_marks
              FROM exam_results er
              JOIN students s ON er.student_id = s.id
              JOIN classes c ON s.class_id = c.id
@@ -156,13 +156,18 @@ router.get('/report-card/:studentId', asyncHandler(async (req, res) => {
     [studentId, instId]
   );
   if (!student.rows[0]) throw new AppError('Student not found', 404);
+  if ((req.user.role === 'student' && student.rows[0].user_id !== req.user.id) ||
+      (req.user.role === 'parent' && student.rows[0].parent_id !== req.user.id)) {
+    throw new AppError('Access denied', 403);
+  }
 
   let examWhere = 'er.student_id = $1 AND er.institute_id = $2';
   const params = [studentId, instId];
   if (exam_id) { params.push(exam_id); examWhere += ` AND er.exam_id = $${params.length}`; }
 
   const results = await query(
-    `SELECT er.*, sub.name AS subject_name, e.name AS exam_name, e.exam_type
+    `SELECT er.*, sub.name AS subject_name, e.name AS exam_name, e.exam_type,
+       e.total_marks, e.total_marks AS max_marks, e.passing_marks, e.exam_date
      FROM exam_results er
      JOIN exams e ON er.exam_id = e.id
      LEFT JOIN subjects sub ON e.subject_id = sub.id
@@ -207,7 +212,7 @@ router.get('/fee-summary', asyncHandler(async (req, res) => {
      FROM fee_structures fs
      LEFT JOIN classes c ON fs.class_id = c.id
      LEFT JOIN students s ON (s.class_id = c.id OR fs.class_id IS NULL) AND s.institute_id = fs.institute_id AND s.status='active'
-     LEFT JOIN fee_payments fp ON fp.fee_structure_id = fs.id AND fp.student_id = s.id AND fp.status='paid'
+     LEFT JOIN fee_payments fp ON fp.fee_structure_id = fs.id AND fp.student_id = s.id AND fp.status IN ('paid','partial')
      WHERE fs.institute_id = $1
      GROUP BY fs.id, fs.fee_type, fs.class_id, c.name, fs.amount
      ORDER BY c.name NULLS LAST, fs.fee_type`,

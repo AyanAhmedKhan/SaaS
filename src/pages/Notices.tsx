@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback } from "react";
-import { Plus, Search, CalendarDays, Bell, AlertCircle, Loader2, Building2 } from "lucide-react";
+import { Plus, Search, CalendarDays, Bell, AlertCircle, Loader2, Building2, Pencil, Trash2 } from "lucide-react";
 import { DashboardLayout } from "@/components/layout/DashboardLayout";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -12,15 +12,19 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { getNotices } from "@/lib/api";
+import { getNotices, deleteNotice } from "@/lib/api";
 import { useAuth } from "@/contexts/AuthContext";
 import { InstituteSelector } from "@/components/InstituteSelector";
+import { NoticeDialog } from "@/components/notices/NoticeDialog";
+import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import type { Notice, Institute } from "@/types";
 
 export default function Notices() {
-  const { isRole } = useAuth();
+  const { isRole, user } = useAuth();
   const [searchQuery, setSearchQuery] = useState("");
+  const [dialogOpen, setDialogOpen] = useState(false);
+  const [editingNotice, setEditingNotice] = useState<Notice | null>(null);
   const [priorityFilter, setPriorityFilter] = useState("all");
   const [notices, setNotices] = useState<Notice[]>([]);
   const [loading, setLoading] = useState(true);
@@ -40,6 +44,12 @@ export default function Notices() {
   const isStudent = isRole('student');
   const isParent = isRole('parent');
   const isViewOnly = isStudent || isParent;
+  // Backend: POST/PUT allow admin + faculty; DELETE is admin-only (and needs institute_id for super_admin, which deleteNotice() can't send).
+  const canEditNotice = (n: Notice) => isRole('super_admin', 'institute_admin') || (isRole('faculty') && !!user && n.created_by === user.id);
+  const canDelete = isRole('institute_admin');
+
+  const openCreate = () => { setEditingNotice(null); setDialogOpen(true); };
+  const openEdit = (n: Notice) => { setEditingNotice(n); setDialogOpen(true); };
 
   const handleInstituteSelect = (instituteId: string | null, institute: Institute | null) => {
     setSelectedInstituteId(instituteId);
@@ -84,6 +94,17 @@ export default function Notices() {
     const debounce = setTimeout(fetchNotices, 300);
     return () => clearTimeout(debounce);
   }, [fetchNotices]);
+
+  const handleDelete = async (n: Notice) => {
+    if (!window.confirm(`Delete notice "${n.title}"?`)) return;
+    try {
+      await deleteNotice(n.id);
+      toast.success("Notice deleted");
+      fetchNotices();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to delete notice");
+    }
+  };
 
   const filteredNotices = notices.filter(notice =>
     notice.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
@@ -136,7 +157,7 @@ export default function Notices() {
               />
             )}
             {canCreate && (!isSuperAdmin || selectedInstituteId) && (
-              <Button className="shrink-0 rounded-xl bg-gradient-to-r from-primary to-blue-600 hover:from-primary/90 hover:to-blue-600/90 shadow-md hover:shadow-lg transition-all duration-200">
+              <Button onClick={openCreate} className="shrink-0 rounded-xl bg-gradient-to-r from-primary to-blue-600 hover:from-primary/90 hover:to-blue-600/90 shadow-md hover:shadow-lg transition-all duration-200">
                 <Plus className="h-4 w-4 mr-2" />
                 Create Notice
               </Button>
@@ -232,9 +253,21 @@ export default function Notices() {
                             </span>
                           </div>
                         </div>
-                        <Badge className={cn("shrink-0 text-[10px] font-semibold", priorityStyles[notice.priority]?.badge)}>
-                          {notice.priority.charAt(0).toUpperCase() + notice.priority.slice(1)} Priority
-                        </Badge>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <Badge className={cn("shrink-0 text-[10px] font-semibold", priorityStyles[notice.priority]?.badge)}>
+                            {notice.priority.charAt(0).toUpperCase() + notice.priority.slice(1)} Priority
+                          </Badge>
+                          {canEditNotice(notice) && (
+                            <Button variant="ghost" size="icon" className="h-8 w-8" title="Edit notice" onClick={() => openEdit(notice)}>
+                              <Pencil className="h-4 w-4" />
+                            </Button>
+                          )}
+                          {canDelete && (
+                            <Button variant="ghost" size="icon" className="h-8 w-8 text-destructive hover:text-destructive" title="Delete notice" onClick={() => handleDelete(notice)}>
+                              <Trash2 className="h-4 w-4" />
+                            </Button>
+                          )}
+                        </div>
                       </div>
                       <p className="text-muted-foreground text-sm">{notice.content}</p>
                     </div>
@@ -256,6 +289,14 @@ export default function Notices() {
           </div>
         )}
       </div>
+
+      <NoticeDialog
+        open={dialogOpen}
+        onOpenChange={setDialogOpen}
+        notice={editingNotice}
+        instituteId={isSuperAdmin ? selectedInstituteId : null}
+        onSuccess={fetchNotices}
+      />
     </DashboardLayout>
   );
 }

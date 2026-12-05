@@ -354,19 +354,27 @@ export default function Dashboard() {
           </div>
         </div>
 
-        {/* ── AI Insight ── */}
-        <AIInsightCard
-          data={{
-            attendance: stats?.averageAttendance || 0,
-            avgScore: 76,
-            assignmentCompletion: 82,
-            recentTrend: "improving",
-            topSubject: "Mathematics",
-            weakSubject: "Biology",
-          }}
-          role="admin"
-          showAdminToggle
-        />
+        {/* ── AI Insight (from real subject scores; hidden until there are exam results) ── */}
+        {(() => {
+          const perf = (data?.performanceData || []).filter(p => Number.isFinite(Number(p.score)));
+          if (perf.length === 0) return null;
+          const sorted = [...perf].sort((a, b) => Number(b.score) - Number(a.score));
+          const avgScore = Math.round(perf.reduce((sum, p) => sum + Number(p.score), 0) / perf.length);
+          return (
+            <AIInsightCard
+              data={{
+                attendance: stats?.averageAttendance || 0,
+                avgScore,
+                assignmentCompletion: -1,
+                recentTrend: "stable",
+                topSubject: sorted[0]?.subject,
+                weakSubject: sorted.length > 1 ? sorted[sorted.length - 1]?.subject : undefined,
+              }}
+              role="admin"
+              showAdminToggle
+            />
+          );
+        })()}
 
         {/* ── Charts Row ── */}
         <div className="grid gap-6 lg:grid-cols-2">

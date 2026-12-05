@@ -45,6 +45,12 @@ import type { FeePayment, Class as ClassType, Student, FeeStructure, Institute }
 import { cn } from "@/lib/utils";
 import { InstituteSelector } from "@/components/InstituteSelector";
 
+/** Today's date (YYYY-MM-DD) in the user's own timezone, not UTC. */
+const localToday = () => {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+};
+
 // API response type helpers
 interface FeeStructuresResponse {
   structures: FeeStructure[];
@@ -138,7 +144,7 @@ export default function Fees() {
     fee_type: "tuition",
     class_id: "",
     amount: "",
-    due_date: new Date().toISOString().split('T')[0],
+    due_date: localToday(),
     installments_allowed: false,
     description: ""
   });
@@ -159,7 +165,7 @@ export default function Fees() {
     payment_method: "cash",
     receipt_number: "",
     remarks: "",
-    due_date: new Date().toISOString().split('T')[0],
+    due_date: localToday(),
     status: "paid"
   });
 
@@ -341,7 +347,7 @@ export default function Fees() {
     setFormData({
       class_id: "", student_id: "", fee_structure_id: "",
       paid_amount: "", payment_method: "cash", receipt_number: "",
-      remarks: "", due_date: new Date().toISOString().split('T')[0], status: "paid"
+      remarks: "", due_date: localToday(), status: "paid"
     });
     setFormStudents([]);
     setFormStructures([]);
@@ -366,7 +372,7 @@ export default function Fees() {
       payment_method: fee.payment_method || "cash",
       receipt_number: fee.receipt_number || "",
       remarks: fee.remarks || "",
-      due_date: new Date(fee.due_date).toISOString().split('T')[0],
+      due_date: String(fee.due_date).slice(0, 10),
       status: fee.status || "paid"
     });
 
@@ -467,7 +473,7 @@ export default function Fees() {
     setStructFormData({
       name: "", fee_type: "tuition", class_id: "", amount: "",
       frequency: "one_time",
-      due_date: new Date().toISOString().split('T')[0],
+      due_date: localToday(),
       installments_allowed: false, description: ""
     });
     setEditingStructure(null);
@@ -484,7 +490,7 @@ export default function Fees() {
       class_id: st.class_id || "",
       amount: st.amount?.toString() || "",
       frequency: st.frequency || "one_time",
-      due_date: st.due_date ? new Date(st.due_date).toISOString().split('T')[0] : "",
+      due_date: st.due_date ? String(st.due_date).slice(0, 10) : "",
       installments_allowed: !!st.installments_allowed,
       description: st.description || ""
     });

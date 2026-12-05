@@ -193,8 +193,11 @@ class ApiClient {
     });
   }
 
-  async delete<T>(endpoint: string): Promise<ApiResponse<T>> {
-    return this.request<T>(endpoint, { method: 'DELETE' });
+  async delete<T>(endpoint: string, body?: unknown): Promise<ApiResponse<T>> {
+    return this.request<T>(endpoint, {
+      method: 'DELETE',
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
   }
 }
 
@@ -375,8 +378,9 @@ export async function updateStudent(id: string, data: Partial<Student>) {
   return api.put<{ student: Student }>(`/students/${id}`, data);
 }
 
-export async function deleteStudent(id: string) {
-  return api.delete(`/students/${id}`);
+/** Needs the signed-in admin's own password. */
+export async function deleteStudent(id: string, password: string) {
+  return api.delete(`/students/${id}`, { password });
 }
 
 export interface ParentUser {
@@ -423,8 +427,9 @@ export async function updateTeacher(id: string, data: Partial<Teacher>) {
   return api.put<{ teacher: Teacher }>(`/teachers/${id}`, data);
 }
 
-export async function deleteTeacher(id: string) {
-  return api.delete(`/teachers/${id}`);
+/** Needs the signed-in admin's own password. */
+export async function deleteTeacher(id: string, password: string) {
+  return api.delete(`/teachers/${id}`, { password });
 }
 
 export async function assignTeacher(teacherId: string, assignments: { class_id: string; subject_id: string }[]) {
@@ -471,8 +476,9 @@ export async function updateSubject(id: string, data: Partial<Subject>) {
   return api.put<{ subject: Subject }>(`/subjects/${id}`, data);
 }
 
-export async function deleteSubject(id: string) {
-  return api.delete(`/subjects/${id}`);
+/** Needs the signed-in admin's own password. */
+export async function deleteSubject(id: string, password: string) {
+  return api.delete(`/subjects/${id}`, { password });
 }
 
 // ═══════════════════════════════════════════

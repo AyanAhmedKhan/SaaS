@@ -115,21 +115,39 @@ export function ExamDetailsDialog({ examId, onOpenChange, onSuccess }: Props) {
   /* ─── Save marks ─── */
   const handleSave = async () => {
     if (!exam) return;
+    const allStudents = roster.length > 0 ? roster : results.map(r => ({
+      student_id: r.student_id, student_name: r.student_name ?? "", roll_number: r.roll_number ?? "",
+    }));
+    // Only send students marked absent or with a marks value; blank rows are skipped (not saved as 0).
+    const toSave = allStudents.filter(s => {
+      const ed = editedResults[s.student_id];
+      return ed !== undefined && (ed.is_absent || String(ed.marks_obtained ?? "").trim() !== "");
+    });
+    const maxMarks = Number(exam.total_marks) || 100;
+    const invalid = toSave.find(s => {
+      const ed = editedResults[s.student_id];
+      if (ed.is_absent) return false;
+      const m = Number(ed.marks_obtained);
+      return !Number.isFinite(m) || m < 0 || m > maxMarks;
+    });
+    if (invalid) {
+      toast({ title: "Invalid marks", description: `Marks for ${invalid.student_name || invalid.roll_number || "a student"} must be between 0 and ${maxMarks}.`, variant: "destructive" });
+      return;
+    }
+    if (toSave.length === 0) {
+      toast({ title: "Nothing to save", description: "Enter marks or mark absent for at least one student.", variant: "destructive" });
+      return;
+    }
     setSaving(true);
     try {
-      const allStudents = roster.length > 0 ? roster : results.map(r => ({
-        student_id: r.student_id, student_name: r.student_name ?? "", roll_number: r.roll_number ?? "",
+      const payload = toSave.map(s => ({
+        student_id: s.student_id,
+        marks_obtained: editedResults[s.student_id].is_absent
+          ? 0
+          : Number(editedResults[s.student_id].marks_obtained),
+        is_absent: editedResults[s.student_id].is_absent,
+        remarks: editedResults[s.student_id].remarks,
       }));
-      const payload = allStudents
-        .filter(s => editedResults[s.student_id] !== undefined)
-        .map(s => ({
-          student_id: s.student_id,
-          marks_obtained: editedResults[s.student_id].is_absent
-            ? 0
-            : Number(editedResults[s.student_id].marks_obtained),
-          is_absent: editedResults[s.student_id].is_absent,
-          remarks: editedResults[s.student_id].remarks,
-        }));
 
       const res = await enterExamResults(exam.id, payload);
       if (res.success) {

@@ -121,7 +121,7 @@ router.get('/payments', asyncHandler(async (req, res) => {
     sql += ` AND fp.student_id IN (SELECT id FROM students WHERE parent_id = $${params.length})`;
   }
 
-  const countSql = sql.replace(/SELECT fp\.\*.*?FROM/, 'SELECT COUNT(*) FROM');
+  const countSql = sql.replace(/SELECT fp\.\*[\s\S]*?FROM/, 'SELECT COUNT(*) FROM');
   sql += ` ORDER BY fp.paid_date DESC LIMIT $${params.length + 1} OFFSET $${params.length + 2}`;
   params.push(parseInt(limit), offset);
 
@@ -214,11 +214,15 @@ router.get('/student/:studentId', asyncHandler(async (req, res) => {
 
   const student = await query('SELECT * FROM students WHERE id=$1 AND institute_id=$2', [studentId, instId]);
   if (!student.rows[0]) throw new AppError('Student not found', 404);
+  if ((req.user.role === 'student' && student.rows[0].user_id !== req.user.id) ||
+      (req.user.role === 'parent' && student.rows[0].parent_id !== req.user.id)) {
+    throw new AppError('Access denied', 403);
+  }
 
   const dues = await query(
     `SELECT fs.*,
-       COALESCE((SELECT SUM(paid_amount) FROM fee_payments WHERE fee_structure_id=fs.id AND student_id=$1 AND status='paid'), 0) AS total_paid,
-       fs.amount - COALESCE((SELECT SUM(paid_amount) FROM fee_payments WHERE fee_structure_id=fs.id AND student_id=$1 AND status='paid'), 0) AS pending_amount
+       COALESCE((SELECT SUM(paid_amount) FROM fee_payments WHERE fee_structure_id=fs.id AND student_id=$1 AND status IN ('paid','partial')), 0) AS total_paid,
+       fs.amount - COALESCE((SELECT SUM(paid_amount) FROM fee_payments WHERE fee_structure_id=fs.id AND student_id=$1 AND status IN ('paid','partial')), 0) AS pending_amount
      FROM fee_structures fs
      WHERE (fs.class_id = $2 OR fs.class_id IS NULL) AND fs.institute_id = $3
      ORDER BY fs.fee_type`,
@@ -262,7 +266,7 @@ router.get('/defaulters', authorize('institute_admin', 'super_admin', 'accountan
              JOIN fee_structures fs ON (fs.class_id = c.id OR fs.class_id IS NULL) AND fs.institute_id = $1
              LEFT JOIN (
                SELECT student_id, fee_structure_id, SUM(paid_amount) AS total_paid
-               FROM fee_payments WHERE institute_id = $1 AND status = 'paid'
+               FROM fee_payments WHERE institute_id = $1 AND status IN ('paid','partial')
                GROUP BY student_id, fee_structure_id
              ) paid ON paid.student_id = s.id AND paid.fee_structure_id = fs.id
              WHERE s.institute_id = $1 AND s.status = 'active'`;

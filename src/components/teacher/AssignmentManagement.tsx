@@ -327,7 +327,7 @@ export function AssignmentManagement() {
                     </div>
 
                     {/* Action Dropdown / Icons */}
-                    <div className="flex items-center gap-1 shrink-0 bg-muted/50 p-1 rounded-lg border border-border/50 opacity-0 group-hover:opacity-100 transition-opacity">
+                    <div className="flex items-center gap-1 shrink-0 bg-muted/50 p-1 rounded-lg border border-border/50 sm:opacity-0 sm:group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
                       <Button variant="ghost" size="icon" className="h-7 w-7 rounded-md" onClick={() => handleView(assignment)}>
                         <Eye className="h-3.5 w-3.5 text-muted-foreground" />
                       </Button>

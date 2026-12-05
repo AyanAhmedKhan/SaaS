@@ -8,6 +8,10 @@ const router = Router();
 // POST /api/seed — run the full database seed
 // First-time (no users): no auth needed. After that: super_admin only.
 router.post('/', async (req, res) => {
+  // The live portal holds real Orbital data: demo seeding is off unless explicitly enabled.
+  if (process.env.ALLOW_SEED !== 'true') {
+    return res.status(404).json({ success: false, error: { message: 'Not found' } });
+  }
   try {
     // Check if DB has users — skip auth for first-time setup
     let hasUsers = false;

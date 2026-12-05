@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { query, getClient } from '../db/connection.js';
-import { authenticate, authorize, requireInstitute, logAudit } from '../middleware/auth.js';
+import { authenticate, authorize, requireInstitute, logAudit, requirePasswordConfirmation } from '../middleware/auth.js';
 import { AppError, asyncHandler } from '../middleware/errorHandler.js';
 import bcrypt from 'bcryptjs';
 
@@ -133,6 +133,19 @@ router.put('/:id', authorize('institute_admin', 'super_admin'), asyncHandler(asy
         qualification ?? e.qualification, experience_years ?? e.experience_years, status || e.status, req.params.id]
     );
 
+    // Keep the teacher's login in step (name, email; inactive = can't sign in)
+    if (e.user_id) {
+        try {
+            await query(
+                'UPDATE users SET name = $1, email = $2, is_active = $3, updated_at = NOW() WHERE id = $4',
+                [name || e.name, (email || e.email).trim().toLowerCase(), (status || e.status) !== 'inactive', e.user_id]
+            );
+        } catch (err) {
+            if (err.code === '23505') throw new AppError('Teacher saved, but another login already uses this email, so the login email was not changed.', 409);
+            throw err;
+        }
+    }
+
     await logAudit({ instituteId: e.institute_id, userId: req.user.id, action: 'update', entityType: 'teacher', entityId: req.params.id, oldValues: e, newValues: req.body, req });
 
     const result = await query('SELECT * FROM teachers WHERE id = $1', [req.params.id]);
@@ -150,6 +163,12 @@ router.post('/:id/assign', authorize('institute_admin', 'super_admin'), asyncHan
         throw new AppError('Access denied', 403);
     }
 
+    const owned = await query(
+        `SELECT (SELECT 1 FROM classes WHERE id = $1 AND institute_id = $3) AS cls, (SELECT 1 FROM subjects WHERE id = $2 AND institute_id = $3) AS sub`,
+        [class_id, subject_id, teacher.rows[0].institute_id]
+    );
+    if (!owned.rows[0].cls || !owned.rows[0].sub) throw new AppError('Class or subject not found', 404);
+
     const ayResult = await query('SELECT id FROM academic_years WHERE institute_id = $1 AND is_current = true', [teacher.rows[0].institute_id]);
     const ayId = ayResult.rows[0]?.id;
     if (!ayId) throw new AppError('No current academic year', 404);
@@ -163,16 +182,29 @@ router.post('/:id/assign', authorize('institute_admin', 'super_admin'), asyncHan
         [`ta_${randomUUID().replace(/-/g, '').substring(0, 10)}`, req.params.id, class_id, subject_id, ayId, teacher.rows[0].institute_id, is_class_teacher || false]
     );
 
+    // Link the subject to the class too: the timetable and syllabus subject
+    // pickers list a class's subjects from class_subjects.
+    await query(
+        `INSERT INTO class_subjects (id, class_id, subject_id, teacher_id)
+         VALUES ($1, $2, $3, $4)
+         ON CONFLICT (class_id, subject_id)
+         DO UPDATE SET teacher_id = COALESCE(class_subjects.teacher_id, EXCLUDED.teacher_id)`,
+        [`cs_${randomUUID().replace(/-/g, '').substring(0, 10)}`, class_id, subject_id, req.params.id]
+    );
+
     // If is_class_teacher, also update the class record
     if (is_class_teacher) {
+        await query('UPDATE teacher_assignments SET is_class_teacher = false WHERE class_id = $1 AND teacher_id <> $2', [class_id, req.params.id]);
         await query('UPDATE classes SET class_teacher_id = $1 WHERE id = $2', [req.params.id, class_id]);
     }
 
     res.json({ success: true, message: 'Teacher assigned' });
 }));
 
-// DELETE /api/teachers/:id (soft delete)
-router.delete('/:id', authorize('institute_admin', 'super_admin'), asyncHandler(async (req, res) => {
+// DELETE /api/teachers/:id (soft delete; needs the admin's password)
+// The teacher record is kept for history (remarks, timetable), but the login is
+// disabled and the teacher is removed from every class/subject assignment.
+router.delete('/:id', authorize('institute_admin', 'super_admin'), requirePasswordConfirmation, asyncHandler(async (req, res) => {
     const { rows } = await query('SELECT * FROM teachers WHERE id = $1', [req.params.id]);
     if (!rows[0]) throw new AppError('Teacher not found', 404);
     if (req.user.role !== 'super_admin' && rows[0].institute_id !== req.instituteId) {
@@ -183,6 +215,9 @@ router.delete('/:id', authorize('institute_admin', 'super_admin'), asyncHandler(
     if (rows[0].user_id) {
         await query('UPDATE users SET is_active = false, updated_at = NOW() WHERE id = $1', [rows[0].user_id]);
     }
+    await query('DELETE FROM teacher_assignments WHERE teacher_id = $1', [req.params.id]);
+    await query('UPDATE classes SET class_teacher_id = NULL WHERE class_teacher_id = $1', [req.params.id]);
+    await query('UPDATE class_subjects SET teacher_id = NULL WHERE teacher_id = $1', [req.params.id]);
 
     await logAudit({ instituteId: rows[0].institute_id, userId: req.user.id, action: 'deactivate', entityType: 'teacher', entityId: req.params.id, req });
 
