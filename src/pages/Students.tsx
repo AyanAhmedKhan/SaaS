@@ -25,6 +25,7 @@ import { cn } from "@/lib/utils";
 import { getStudents, getClasses, updateStudent, deleteStudent, createStudentLogin, type StudentCredentials } from "@/lib/api";
 import { ConfirmDeleteDialog } from "@/components/ConfirmDeleteDialog";
 import { CredentialsDialog } from "@/components/student/CredentialsDialog";
+import { StudentLoginHelp } from "@/components/student/StudentLoginHelp";
 import { useAuth } from "@/contexts/AuthContext";
 import { useToast } from "@/hooks/use-toast";
 import { InstituteSelector } from "@/components/InstituteSelector";
@@ -59,13 +60,15 @@ export default function Students() {
   const [credentials, setCredentials] = useState<StudentCredentials | null>(null);
 
   // Create a login for the student, or set a new password, and show it to share
-  const handleLoginAccess = async (student: Student) => {
-    if (student.user_id && !window.confirm(`Set a new password for ${student.name}? Their current password will stop working.`)) return;
+  const handleLoginAccess = async (student: Student, target: 'student' | 'parent' = 'student') => {
+    const hasLogin = target === 'parent' ? !!student.parent_id : !!student.user_id;
+    const who = target === 'parent' ? `${student.name}'s parent` : student.name;
+    if (hasLogin && !window.confirm(`Set a new password for ${who}? The current password will stop working.`)) return;
     try {
-      const res = await createStudentLogin(student.id);
+      const res = await createStudentLogin(student.id, target);
       if (res.success && res.data?.credentials) {
         setCredentials(res.data.credentials);
-        if (!student.user_id) fetchData();
+        if (!hasLogin) fetchData();
       }
     } catch (err) {
       toast({ title: "Couldn't set up the login", description: err instanceof Error ? err.message : "Please try again.", variant: "destructive" });
@@ -196,7 +199,7 @@ export default function Students() {
               Manage student profiles, attendance, and academic performance.
             </p>
           </div>
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-2 sm:gap-3">
             {isSuperAdmin && (
               <InstituteSelector
                 selectedInstituteId={selectedInstituteId}
@@ -205,6 +208,7 @@ export default function Students() {
             )}
             {canCreate && (!isSuperAdmin || selectedInstituteId) && (
               <>
+                <StudentLoginHelp />
                 <BulkImportDialog onSuccess={fetchData} />
                 <AddStudentDialog onSuccess={fetchData} />
               </>
@@ -341,6 +345,11 @@ export default function Students() {
                         {isRole('institute_admin', 'super_admin') && (
                           <DropdownMenuItem onClick={() => handleLoginAccess(student)}>
                             {student.user_id ? 'Login & Password (reset)' : 'Login & Password (create)'}
+                          </DropdownMenuItem>
+                        )}
+                        {isRole('institute_admin', 'super_admin') && (student.parent_id || student.parent_email) && (
+                          <DropdownMenuItem onClick={() => handleLoginAccess(student, 'parent')}>
+                            {student.parent_id ? 'Parent Login & Password (reset)' : 'Parent Login & Password (create)'}
                           </DropdownMenuItem>
                         )}
                         {isRole('institute_admin', 'super_admin') && (

@@ -12,6 +12,28 @@ export function generatePassword(name = '') {
 }
 
 /**
+ * Default student password the office can tell without looking it up:
+ * first name + date of birth (DDMMYYYY), e.g. "rahul15082010";
+ * without a DOB: first name + father's first name, e.g. "rahulsuresh";
+ * otherwise (or if shorter than 8) a random one. All lowercase.
+ * Students must set their own password at first login.
+ */
+export function defaultStudentPassword({ name, date_of_birth, parent_name } = {}) {
+    const first = (v) => String(v || '').trim().split(/\s+/)[0].toLowerCase().replace(/[^a-z]/g, '');
+    const n = first(name);
+    const m = String(date_of_birth || '').match(/^(\d{4})-(\d{2})-(\d{2})/);
+    const candidate = n && m ? `${n}${m[3]}${m[2]}${m[1]}` : (n && first(parent_name) ? `${n}${first(parent_name)}` : '');
+    return candidate.length >= 8 ? candidate : generatePassword(name);
+}
+
+/** Accept Indian-style dates from spreadsheets (15/08/2010, 15-08-2010) as YYYY-MM-DD. */
+function normalizeDate(v) {
+    if (!v) return v;
+    const m = String(v).trim().match(/^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})$/);
+    return m ? `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}` : String(v).trim();
+}
+
+/**
  * Give the parent a login (same password as the child) unless the parent email is
  * missing, is the student's own email, or already belongs to a non-parent account.
  * An existing parent login (sibling) is reused and its password is left unchanged.
@@ -29,7 +51,7 @@ async function ensureParentLogin(client, { instId, studentEmail, studentName, pa
     }
     const userId = `u_${uuid().replace(/-/g, '').substring(0, 10)}`;
     await client.query(
-        'INSERT INTO users (id, institute_id, name, email, password_hash, role, phone) VALUES ($1, $2, $3, $4, $5, $6, $7)',
+        'INSERT INTO users (id, institute_id, name, email, password_hash, role, phone, must_change_password) VALUES ($1, $2, $3, $4, $5, $6, $7, true)',
         [userId, instId, parent_name || `Parent of ${studentName}`, parent_email.trim().toLowerCase(), bcrypt.hashSync(password, 12), 'parent', parent_phone || null]
     );
     return { userId, login_id: parent_email.trim().toLowerCase(), password, existing: false };
@@ -328,16 +350,31 @@ router.post('/bulk', authorize('institute_admin', 'super_admin'), asyncHandler(a
         }
 
         for (const [index, student] of students.entries()) {
+            // Report the spreadsheet line when the screen sends it (line 2 = first student)
+            const rowNo = Number(student._line) || index + 1;
             const rawClass = student.class_id || student.class_name || student.class;
             const class_id = rawClass ? (classLookup.get(String(rawClass).trim()) || classLookup.get(classKey(rawClass))) : null;
             if (rawClass && !class_id) {
-                errors.push({ row: index + 1, error: `Class "${rawClass}" not found. Create it first or fix the name.` });
+                errors.push({ row: rowNo, error: `Class "${rawClass}" not found. Create it first or fix the name.` });
                 continue;
             }
-            const { name, email, roll_number, admission_date, date_of_birth, gender, address, phone, blood_group, ai_plan_enabled, parent_name, parent_email, parent_phone } = student;
+            const date_of_birth = normalizeDate(student.date_of_birth);
+            const admission_date = normalizeDate(student.admission_date);
+            const t = (v) => (v === undefined || v === null || String(v).trim() === '' ? null : String(v).trim());
+            const name = t(student.name), roll_number = t(student.roll_number);
+            const email = t(student.email)?.toLowerCase() || null;
+            const gender = t(student.gender)?.toLowerCase() || null;
+            const address = t(student.address), phone = t(student.phone), blood_group = t(student.blood_group)?.toUpperCase() || null;
+            const parent_name = t(student.parent_name), parent_phone = t(student.parent_phone);
+            const parent_email = t(student.parent_email)?.toLowerCase() || null;
+            const ai_plan_enabled = student.ai_plan_enabled;
 
             if (!name || !email || !roll_number) {
-                errors.push({ row: index + 1, error: 'Name, email, and roll number are required' });
+                errors.push({ row: rowNo, error: 'Name, email, and roll number are required' });
+                continue;
+            }
+            if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+                errors.push({ row: rowNo, error: `"${email}" is not a valid email` });
                 continue;
             }
 
@@ -345,15 +382,15 @@ router.post('/bulk', authorize('institute_admin', 'super_admin'), asyncHandler(a
             if (class_id) {
                 const rollCheck = await client.query('SELECT id FROM students WHERE class_id = $1 AND roll_number = $2 AND institute_id = $3', [class_id, roll_number, instId]);
                 if (rollCheck.rows[0]) {
-                    errors.push({ row: index + 1, error: `Roll number ${roll_number} already exists in this class` });
+                    errors.push({ row: rowNo, error: `Roll number ${roll_number} already exists in this class` });
                     continue;
                 }
             }
 
             // Check if email already exists in institute
-            const emailCheck = await client.query('SELECT id FROM students WHERE email = $1 AND institute_id = $2', [email, instId]);
+            const emailCheck = await client.query('SELECT id FROM students WHERE LOWER(email) = $1 AND institute_id = $2', [email, instId]);
             if (emailCheck.rows[0]) {
-                errors.push({ row: index + 1, error: `Email ${email} already exists` });
+                errors.push({ row: rowNo, error: `Email ${email} already exists` });
                 continue;
             }
 
@@ -368,10 +405,10 @@ router.post('/bulk', authorize('institute_admin', 'super_admin'), asyncHandler(a
                     if (taken.rows[0]) {
                         loginNote = 'Email already has a login; student added without a new login';
                     } else {
-                        password = generatePassword(name);
+                        password = defaultStudentPassword({ name, date_of_birth, parent_name });
                         userId = `u_${randomUUID().replace(/-/g, '').substring(0, 10)}`;
                         await client.query(
-                            'INSERT INTO users (id, institute_id, name, email, password_hash, role, phone) VALUES ($1, $2, $3, $4, $5, $6, $7)',
+                            'INSERT INTO users (id, institute_id, name, email, password_hash, role, phone, must_change_password) VALUES ($1, $2, $3, $4, $5, $6, $7, true)',
                             [userId, instId, name, email.trim().toLowerCase(), bcrypt.hashSync(password, 10), 'student', phone || null]
                         );
                         parentLogin = await ensureParentLogin(client, { instId, studentEmail: email, studentName: name, parent_name, parent_email, parent_phone, password });
@@ -390,7 +427,7 @@ router.post('/bulk', authorize('institute_admin', 'super_admin'), asyncHandler(a
                 successCount++;
                 if (create_logins) {
                     credentials.push({
-                        name, roll_number, login_id: userId ? email.trim().toLowerCase() : null, password, note: loginNote,
+                        row: rowNo, name, roll_number, login_id: userId ? email.trim().toLowerCase() : null, password, note: loginNote,
                         phone: phone || null, parent_phone: parent_phone || null,
                         parent_login_id: parentLogin?.login_id || null,
                         parent_password: parentLogin ? (parentLogin.existing ? '(existing login, unchanged)' : parentLogin.password) : null,
@@ -398,9 +435,9 @@ router.post('/bulk', authorize('institute_admin', 'super_admin'), asyncHandler(a
                 }
             } catch (err) {
                 await client.query('ROLLBACK TO SAVEPOINT import_row');
-                const reason = err.code === '22007' || err.code === '22008' ? 'Invalid date (use YYYY-MM-DD)'
+                const reason = err.code === '22007' || err.code === '22008' ? 'Invalid date (use DD-MM-YYYY, e.g. 15-08-2010)'
                     : err.code === '23503' ? 'Class not found' : 'Failed to import student';
-                errors.push({ row: index + 1, error: reason });
+                errors.push({ row: rowNo, error: reason });
             }
         }
 
@@ -427,7 +464,9 @@ router.post('/bulk', authorize('institute_admin', 'super_admin'), asyncHandler(a
 router.post('/', authorize('institute_admin', 'faculty', 'super_admin'), asyncHandler(async (req, res) => {
     const instId = req.user.role === 'super_admin' ? req.body.institute_id : req.instituteId;
     const { name, email, roll_number, class_id, admission_date, date_of_birth, gender, address, phone,
-        parent_name, parent_email, parent_phone, blood_group, ai_plan_enabled, create_login, password } = req.body;
+        parent_name, parent_email, parent_phone, blood_group, ai_plan_enabled, create_login } = req.body;
+    // Blank password = the default rule (first name + DOB); students change it at first login
+    const password = (req.body.password || '').trim() || defaultStudentPassword({ name, date_of_birth, parent_name });
 
     if (!name || !email || !roll_number) {
         throw new AppError('Name, email, and roll number are required', 400);
@@ -455,13 +494,13 @@ router.post('/', authorize('institute_admin', 'faculty', 'super_admin'), asyncHa
 
         // Optionally create a user login for the student
         if (create_login) {
-            if (!password || password.length < 8) {
-                throw new AppError('Password is required and must be at least 8 characters when creating login', 400);
+            if (password.length < 8) {
+                throw new AppError('Password must be at least 8 characters (or leave it blank for the default)', 400);
             }
             userId = `u_${randomUUID().replace(/-/g, '').substring(0, 10)}`;
             const passwordHash = bcrypt.hashSync(password, 12);
             await client.query(
-                'INSERT INTO users (id, institute_id, name, email, password_hash, role) VALUES ($1, $2, $3, $4, $5, $6)',
+                'INSERT INTO users (id, institute_id, name, email, password_hash, role, must_change_password) VALUES ($1, $2, $3, $4, $5, $6, true)',
                 [userId, instId, name, email.trim().toLowerCase(), passwordHash, 'student']
             );
         }
@@ -521,16 +560,61 @@ router.post('/', authorize('institute_admin', 'faculty', 'super_admin'), asyncHa
     }
 }));
 
+/** Create the parent's login or give it a new password; links it to the student. */
+async function setParentPassword(s, requested) {
+    const password = requested || defaultStudentPassword(s); // parent gets the child's default
+    if (password.length < 8) throw new AppError('Password must be at least 8 characters', 400);
+    const hash = bcrypt.hashSync(password, 12);
+
+    let parent = null;
+    if (s.parent_id) {
+        parent = (await query('SELECT id, email, name, phone FROM users WHERE id = $1', [s.parent_id])).rows[0] || null;
+    }
+    if (!parent) {
+        if (!s.parent_email) throw new AppError("Add the parent's email first (Edit Details → Parent). It is their login ID.", 400);
+        if (s.parent_email.trim().toLowerCase() === String(s.email).trim().toLowerCase()) {
+            throw new AppError("The parent email is the same as the student's email. Use a different parent email.", 400);
+        }
+        const existing = (await query('SELECT id, role, email, name, phone FROM users WHERE LOWER(email) = LOWER($1) AND institute_id = $2', [s.parent_email.trim(), s.institute_id])).rows[0];
+        if (existing && existing.role !== 'parent') throw new AppError('This parent email is already used by another (non-parent) account.', 409);
+        if (existing) {
+            parent = existing;
+        } else {
+            const id = `u_${uuid().replace(/-/g, '').substring(0, 10)}`;
+            await query(
+                'INSERT INTO users (id, institute_id, name, email, password_hash, role, phone, must_change_password) VALUES ($1, $2, $3, $4, $5, $6, $7, true)',
+                [id, s.institute_id, s.parent_name || `Parent of ${s.name}`, s.parent_email.trim().toLowerCase(), hash, 'parent', s.parent_phone || null]
+            );
+            parent = { id, email: s.parent_email.trim().toLowerCase(), name: s.parent_name, phone: s.parent_phone };
+        }
+        await query('UPDATE students SET parent_id = $1, updated_at = NOW() WHERE id = $2', [parent.id, s.id]);
+    }
+    await query('UPDATE users SET password_hash = $1, must_change_password = true, is_active = true, updated_at = NOW() WHERE id = $2', [hash, parent.id]);
+    return {
+        role: 'parent', name: parent.name || s.parent_name || `Parent of ${s.name}`, login_id: parent.email, password,
+        phone: s.parent_phone || parent.phone || null, parent_phone: null, parent_login: null,
+    };
+}
+
 // POST /api/students/:id/login — create the student's login, or set a new password.
+// Body { target: 'parent' } does the same for the student's parent.
 // Returns the login ID and the new password so the admin can share it.
 router.post('/:id/login', authorize('institute_admin', 'super_admin'), asyncHandler(async (req, res) => {
     const { rows } = await query('SELECT * FROM students WHERE id = $1', [req.params.id]);
     const s = rows[0];
     if (!s) throw new AppError('Student not found', 404);
     if (req.user.role !== 'super_admin' && s.institute_id !== req.instituteId) throw new AppError('Access denied', 403);
+
+    // Parent: create their login or set a new password
+    if (req.body?.target === 'parent') {
+        const result = await setParentPassword(s, (req.body?.password || '').trim());
+        await logAudit({ instituteId: s.institute_id, userId: req.user.id, action: 'reset_parent_password', entityType: 'student', entityId: s.id, req });
+        return res.json({ success: true, data: { credentials: result } });
+    }
+
     if (!s.email) throw new AppError("Add the student's email first (it is their login ID)", 400);
 
-    const password = (req.body?.password || '').trim() || generatePassword(s.name);
+    const password = (req.body?.password || '').trim() || defaultStudentPassword(s);
     if (password.length < 8) throw new AppError('Password must be at least 8 characters', 400);
     const hash = bcrypt.hashSync(password, 12);
 
@@ -540,7 +624,7 @@ router.post('/:id/login', authorize('institute_admin', 'super_admin'), asyncHand
         await client.query('BEGIN');
         if (s.user_id) {
             const u = await client.query(
-                'UPDATE users SET password_hash = $1, is_active = $2, updated_at = NOW() WHERE id = $3 RETURNING email',
+                'UPDATE users SET password_hash = $1, must_change_password = true, is_active = $2, updated_at = NOW() WHERE id = $3 RETURNING email',
                 [hash, s.status === 'active', s.user_id]
             );
             loginId = u.rows[0]?.email;
@@ -557,13 +641,13 @@ router.post('/:id/login', authorize('institute_admin', 'super_admin'), asyncHand
                     throw new AppError("Another account already uses this student's email. Change the student's email first.", 409);
                 }
                 userId = existing.rows[0].id;
-                await client.query('UPDATE users SET password_hash = $1, is_active = true, updated_at = NOW() WHERE id = $2', [hash, userId]);
+                await client.query('UPDATE users SET password_hash = $1, must_change_password = true, is_active = true, updated_at = NOW() WHERE id = $2', [hash, userId]);
                 loginId = existing.rows[0].email;
             } else {
                 userId = `u_${uuid().replace(/-/g, '').substring(0, 10)}`;
                 loginId = s.email.trim().toLowerCase();
                 await client.query(
-                    'INSERT INTO users (id, institute_id, name, email, password_hash, role, phone) VALUES ($1, $2, $3, $4, $5, $6, $7)',
+                    'INSERT INTO users (id, institute_id, name, email, password_hash, role, phone, must_change_password) VALUES ($1, $2, $3, $4, $5, $6, $7, true)',
                     [userId, s.institute_id, s.name, loginId, hash, 'student', s.phone || null]
                 );
             }

@@ -85,7 +85,7 @@ router.post('/', authorize('institute_admin', 'super_admin'), asyncHandler(async
             userId = `u_${randomUUID().replace(/-/g, '').substring(0, 10)}`;
             const passwordHash = bcrypt.hashSync(password, 12);
             await client.query(
-                'INSERT INTO users (id, institute_id, name, email, password_hash, role, phone) VALUES ($1, $2, $3, $4, $5, $6, $7)',
+                'INSERT INTO users (id, institute_id, name, email, password_hash, role, phone, must_change_password) VALUES ($1, $2, $3, $4, $5, $6, $7, true)',
                 [userId, instId, name, email, passwordHash, 'faculty', phone || null]
             );
         }
@@ -199,6 +199,50 @@ router.post('/:id/assign', authorize('institute_admin', 'super_admin'), asyncHan
     }
 
     res.json({ success: true, message: 'Teacher assigned' });
+}));
+
+// POST /api/teachers/:id/login — create the teacher's login or set a new password.
+// Returns the password once so the admin can share it (no email/SMS service).
+router.post('/:id/login', authorize('institute_admin', 'super_admin'), asyncHandler(async (req, res) => {
+    const { rows } = await query('SELECT * FROM teachers WHERE id = $1', [req.params.id]);
+    const t = rows[0];
+    if (!t) throw new AppError('Teacher not found', 404);
+    if (req.user.role !== 'super_admin' && t.institute_id !== req.instituteId) throw new AppError('Access denied', 403);
+    if (t.status === 'inactive') throw new AppError('This teacher is inactive. Set them to Active first.', 400);
+    if (!t.email) throw new AppError("Add the teacher's email first (it is their login ID)", 400);
+
+    const letters = (String(t.name).replace(/[^a-zA-Z]/g, '') || 'Teacher').slice(0, 4).padEnd(4, 'x');
+    const { randomInt, randomUUID } = await import('crypto');
+    const password = (req.body?.password || '').trim() || `${letters[0].toUpperCase()}${letters.slice(1).toLowerCase()}@${randomInt(1000, 10000)}`;
+    if (password.length < 8) throw new AppError('Password must be at least 8 characters', 400);
+    const hash = bcrypt.hashSync(password, 12);
+
+    let loginId = null, created = false;
+    if (t.user_id) {
+        const u = await query('UPDATE users SET password_hash = $1, must_change_password = true, is_active = true, updated_at = NOW() WHERE id = $2 RETURNING email', [hash, t.user_id]);
+        loginId = u.rows[0]?.email || null;
+    }
+    if (!loginId) {
+        const existing = (await query('SELECT id, role, email FROM users WHERE LOWER(email) = LOWER($1) AND institute_id = $2', [t.email, t.institute_id])).rows[0];
+        if (existing && existing.role !== 'faculty') throw new AppError('Another account already uses this email. Change the teacher\'s email first.', 409);
+        let userId = existing?.id;
+        if (existing) {
+            await query('UPDATE users SET password_hash = $1, must_change_password = true, is_active = true, updated_at = NOW() WHERE id = $2', [hash, userId]);
+            loginId = existing.email;
+        } else {
+            userId = `u_${randomUUID().replace(/-/g, '').substring(0, 10)}`;
+            loginId = t.email.trim().toLowerCase();
+            await query(
+                'INSERT INTO users (id, institute_id, name, email, password_hash, role, phone, must_change_password) VALUES ($1, $2, $3, $4, $5, $6, $7, true)',
+                [userId, t.institute_id, t.name, loginId, hash, 'faculty', t.phone || null]
+            );
+        }
+        await query('UPDATE teachers SET user_id = $1, updated_at = NOW() WHERE id = $2', [userId, t.id]);
+        created = true;
+    }
+
+    await logAudit({ instituteId: t.institute_id, userId: req.user.id, action: created ? 'create_login' : 'reset_password', entityType: 'teacher', entityId: t.id, req });
+    res.json({ success: true, data: { credentials: { role: 'faculty', name: t.name, login_id: loginId, password, created, phone: t.phone || null, parent_phone: null, parent_login: null } } });
 }));
 
 // DELETE /api/teachers/:id (soft delete; needs the admin's password)

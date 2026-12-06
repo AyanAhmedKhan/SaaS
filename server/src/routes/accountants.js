@@ -64,8 +64,8 @@ router.post('/', asyncHandler(async (req, res) => {
     const id = `u_${randomUUID().replace(/-/g, '').substring(0, 10)}`;
     const passwordHash = await bcrypt.hash(password, 12);
     await query(
-        `INSERT INTO users (id, institute_id, name, email, password_hash, role, phone)
-         VALUES ($1, $2, $3, $4, $5, 'accountant', $6)`,
+        `INSERT INTO users (id, institute_id, name, email, password_hash, role, phone, must_change_password)
+         VALUES ($1, $2, $3, $4, $5, 'accountant', $6, true)`,
         [id, instId, name, email, passwordHash, phone]
     );
 
@@ -112,7 +112,7 @@ router.post('/:id/reset-password', asyncHandler(async (req, res) => {
 
     const passwordHash = await bcrypt.hash(password, 12);
     await query(
-        `UPDATE users SET password_hash = $1, updated_at = NOW()
+        `UPDATE users SET password_hash = $1, must_change_password = true, updated_at = NOW()
          WHERE id = $2 AND institute_id = $3 AND role = 'accountant'`,
         [passwordHash, req.params.id, instId]
     );

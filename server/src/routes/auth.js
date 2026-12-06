@@ -246,7 +246,7 @@ router.post('/register', authenticate, authorize('super_admin'), asyncHandler(as
 router.get('/me', authenticate, asyncHandler(async (req, res) => {
     try {
         const { rows } = await query(
-            `SELECT u.id, u.name, u.email, u.role, u.avatar, u.phone, u.institute_id, u.is_active, u.last_login, u.created_at,
+            `SELECT u.id, u.name, u.email, u.role, u.avatar, u.phone, u.institute_id, u.is_active, u.last_login, u.created_at, u.must_change_password,
                           i.name as institute_name, i.code as institute_code, i.logo_url as institute_logo,
                           i.subscription_plan, i.max_students,
                     i.modules_enabled, i.ai_insight_enabled
@@ -318,12 +318,16 @@ router.post('/change-password', authenticate, asyncHandler(async (req, res) => {
     const { rows } = await query('SELECT password_hash FROM users WHERE id = $1', [req.user.id]);
     if (!rows[0]) throw new AppError('User not found', 404);
 
+    // 400, not 401: a 401 makes the app think the session expired and log the user out
     if (!await bcrypt.compare(currentPassword, rows[0].password_hash)) {
-        throw new AppError('Current password is incorrect', 401);
+        throw new AppError('Current password is incorrect', 400);
+    }
+    if (currentPassword === newPassword) {
+        throw new AppError('Choose a new password that is different from the current one', 400);
     }
 
     const newHash = await bcrypt.hash(newPassword, 12);
-    await query('UPDATE users SET password_hash = $1, updated_at = NOW() WHERE id = $2', [newHash, req.user.id]);
+    await query('UPDATE users SET password_hash = $1, must_change_password = false, updated_at = NOW() WHERE id = $2', [newHash, req.user.id]);
 
     await logAudit({
         instituteId: req.instituteId,

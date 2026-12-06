@@ -15,12 +15,19 @@ function waNumber(phone?: string | null) {
   return digits;
 }
 
+const ROLE = {
+  student: { label: "Student", tab: "Student" },
+  parent: { label: "Parent", tab: "Parent" },
+  faculty: { label: "Teacher", tab: "Staff / Admin" },
+} as const;
+
 function shareText(c: StudentCredentials) {
+  const r = ROLE[c.role ?? "student"];
   const lines = [
     `Welcome to ${BRAND.name}!`,
     ``,
-    `Student login for ${c.name}:`,
-    `Website: ${loginUrl()} (choose Student)`,
+    `${r.label} login for ${c.name}:`,
+    `Website: ${loginUrl()} (choose ${r.tab})`,
     `Login ID: ${c.login_id}`,
     `Password: ${c.password}`,
   ];
@@ -28,7 +35,7 @@ function shareText(c: StudentCredentials) {
     lines.push(``, `Parent login (choose Parent):`, `Login ID: ${c.parent_login.login_id}`);
     lines.push(`Password: ${c.parent_login.password ?? "same as your existing parent login"}`);
   }
-  lines.push(``, `You can change the password after logging in (Settings).`);
+  lines.push(``, `You'll be asked to set your own password the first time you log in.`);
   return lines.join("\n");
 }
 
@@ -84,15 +91,17 @@ export function CredentialsDialog({ open, onOpenChange, credentials, bulk }: Pro
             {single ? `Login details: ${single.name}` : `Student logins (${bulk?.filter(r => r.password).length ?? 0})`}
           </DialogTitle>
           <DialogDescription>
-            Share these now: the password can't be shown again. If it's lost, use
-            <span className="font-medium"> Login &amp; Password</span> in the student's menu to set a new one.
+            Share these now: the password can't be shown again. If it's forgotten, use
+            <span className="font-medium"> Login &amp; Password</span> in the person's menu to set a new one.
+            They must set their own password the first time they log in. The WhatsApp button opens
+            WhatsApp with the message ready; you press send.
           </DialogDescription>
         </DialogHeader>
 
         {single && (
           <div className="space-y-2">
             <Field label="Website" value={loginUrl()} />
-            <Field label="Student Login ID" value={single.login_id!} />
+            <Field label={`${ROLE[single.role ?? "student"].label} Login ID`} value={single.login_id!} />
             <Field label="Password" value={single.password!} />
             {single.parent_login && (
               <div className="pt-2 space-y-2">
@@ -138,7 +147,7 @@ export function CredentialsDialog({ open, onOpenChange, credentials, bulk }: Pro
               </Button>
               <Button type="button" variant="outline" asChild>
                 <a href={`https://wa.me/${waNumber(single.phone)}?text=${encodeURIComponent(shareText(single))}`} target="_blank" rel="noreferrer">
-                  <MessageCircle className="h-4 w-4 mr-1.5" /> WhatsApp student
+                  <MessageCircle className="h-4 w-4 mr-1.5" /> WhatsApp {ROLE[single.role ?? "student"].label.toLowerCase()}
                 </a>
               </Button>
               {single.parent_phone && (

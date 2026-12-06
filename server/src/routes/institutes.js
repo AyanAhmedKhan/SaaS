@@ -120,7 +120,7 @@ router.put('/:id/admins/:adminId/password', authenticate, authorize('super_admin
     }
 
     const passwordHash = await bcrypt.hash(newPassword, 12);
-    await query('UPDATE users SET password_hash = $1, updated_at = NOW() WHERE id = $2', [passwordHash, adminId]);
+    await query('UPDATE users SET password_hash = $1, must_change_password = true, updated_at = NOW() WHERE id = $2', [passwordHash, adminId]);
 
     await logAudit({
         instituteId: id,

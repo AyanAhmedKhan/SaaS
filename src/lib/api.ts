@@ -371,6 +371,8 @@ export async function getMyStudentProfile() {
 }
 
 export interface StudentCredentials {
+  /** Whose login this is (defaults to student) */
+  role?: 'student' | 'parent' | 'faculty';
   name: string;
   login_id: string | null;
   password: string | null;
@@ -386,9 +388,14 @@ export async function createStudent(data: Partial<Student> & { create_login?: bo
   return api.post<{ student: Student; credentials: StudentCredentials | null }>('/students', data);
 }
 
-/** Create the student's login, or set a new password (generated when none is given). */
-export async function createStudentLogin(id: string, password?: string) {
-  return api.post<{ credentials: StudentCredentials }>(`/students/${id}/login`, password ? { password } : {});
+/** Create the student's (or, with target 'parent', the parent's) login, or set a new generated password. */
+export async function createStudentLogin(id: string, target: 'student' | 'parent' = 'student') {
+  return api.post<{ credentials: StudentCredentials }>(`/students/${id}/login`, { target });
+}
+
+/** Create the teacher's login, or set a new generated password. */
+export async function createTeacherLogin(id: string) {
+  return api.post<{ credentials: StudentCredentials }>(`/teachers/${id}/login`, {});
 }
 
 export async function updateStudent(id: string, data: Partial<Student>) {

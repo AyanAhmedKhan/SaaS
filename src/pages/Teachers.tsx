@@ -23,7 +23,9 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
-import { getTeachers, deleteTeacher } from "@/lib/api";
+import { getTeachers, deleteTeacher, createTeacherLogin, type StudentCredentials } from "@/lib/api";
+import { CredentialsDialog } from "@/components/student/CredentialsDialog";
+import { toast as notify } from "sonner";
 import { ConfirmDeleteDialog } from "@/components/ConfirmDeleteDialog";
 import { useAuth } from "@/contexts/AuthContext";
 import { InstituteSelector } from "@/components/InstituteSelector";
@@ -42,6 +44,18 @@ export default function Teachers() {
   const [error, setError] = useState<string | null>(null);
   const [editTeacher, setEditTeacher] = useState<Teacher | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Teacher | null>(null);
+  const [credentials, setCredentials] = useState<StudentCredentials | null>(null);
+
+  // Create the teacher's login or set a new password, then show it to share
+  const handleLoginAccess = async (teacher: Teacher) => {
+    if (teacher.user_id && !window.confirm(`Set a new password for ${teacher.name}? The current password will stop working.`)) return;
+    try {
+      const res = await createTeacherLogin(teacher.id);
+      if (res.success && res.data?.credentials) setCredentials(res.data.credentials);
+    } catch (err) {
+      notify.error(err instanceof Error ? err.message : "Couldn't set up the login");
+    }
+  };
   const [assignTeacher, setAssignTeacher] = useState<Teacher | null>(null);
   const [scheduleTeacher, setScheduleTeacher] = useState<Teacher | null>(null);
 
@@ -296,6 +310,9 @@ export default function Teachers() {
                           <DropdownMenuItem onClick={() => setScheduleTeacher(teacher)}>
                             View Schedule
                           </DropdownMenuItem>
+                          <DropdownMenuItem onClick={() => handleLoginAccess(teacher)}>
+                            {teacher.user_id ? 'Login & Password (reset)' : 'Login & Password (create)'}
+                          </DropdownMenuItem>
                           <DropdownMenuItem className="text-destructive focus:text-destructive" onClick={() => setDeleteTarget(teacher)}>
                             Delete Teacher
                           </DropdownMenuItem>
@@ -424,6 +441,7 @@ export default function Teachers() {
           onOpenChange={(open) => { if (!open) setScheduleTeacher(null); }}
         />
       )}
+      <CredentialsDialog open={!!credentials} onOpenChange={(o) => { if (!o) { setCredentials(null); fetchTeachers(); } }} credentials={credentials} />
       <ConfirmDeleteDialog
         open={!!deleteTarget}
         onOpenChange={(open) => { if (!open) setDeleteTarget(null); }}

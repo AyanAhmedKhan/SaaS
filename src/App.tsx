@@ -31,6 +31,7 @@ const Fees = lazy(() => import("./pages/Fees"));
 const Institutes = lazy(() => import("./pages/Institutes"));
 const ComingSoon = lazy(() => import("./pages/ComingSoon"));
 const ForgotPassword = lazy(() => import("./pages/ForgotPassword"));
+const SetNewPassword = lazy(() => import("./pages/SetNewPassword"));
 const ResetPassword = lazy(() => import("./pages/ResetPassword"));
 const StudentProfilePage = lazy(() => import("./pages/StudentProfilePage"));
 const Settings = lazy(() => import("./pages/Settings"));
@@ -58,6 +59,8 @@ function PageLoader() {
 function ProtectedRoute({ children, roles }: { children: React.ReactNode; roles?: UserRole[] }) {
   const { isAuthenticated, user } = useAuth();
   if (!isAuthenticated) return <Navigate to="/login" replace />;
+  // First login with a password the office gave out: choose your own before anything else
+  if (user?.must_change_password) return <Navigate to="/set-password" replace />;
   if (roles && user && !roles.includes(user.role)) return <Navigate to="/dashboard" replace />;
   return <Suspense fallback={<PageLoader />}>{children}</Suspense>;
 }
@@ -93,6 +96,7 @@ function AppRoutes() {
       {/* Public — the site opens straight to login (no marketing, pricing or signup pages) */}
       <Route path="/" element={<Navigate to={isAuthenticated ? "/dashboard" : "/login"} replace />} />
       <Route path="/login" element={isAuthenticated ? <Navigate to="/dashboard" replace /> : <Login />} />
+      <Route path="/set-password" element={!isAuthenticated ? <Navigate to="/login" replace /> : <Suspense fallback={<PageLoader />}><SetNewPassword /></Suspense>} />
       <Route path="/forgot-password" element={isAuthenticated ? <Navigate to="/dashboard" replace /> : <Suspense fallback={<PageLoader />}><ForgotPassword /></Suspense>} />
       <Route path="/reset-password" element={isAuthenticated ? <Navigate to="/dashboard" replace /> : <Suspense fallback={<PageLoader />}><ResetPassword /></Suspense>} />
       <Route path="/privacy-policy" element={<Suspense fallback={<PageLoader />}><PrivacyPolicy /></Suspense>} />

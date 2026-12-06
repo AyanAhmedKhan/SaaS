@@ -90,12 +90,6 @@ const INITIAL_FORM: FormData = {
     password: "",
 };
 
-/** Same format as the server: first 4 letters of the name + @ + 4 digits. */
-function generatePassword(name: string) {
-    const letters = (name.replace(/[^a-zA-Z]/g, "") || "Student").slice(0, 4).padEnd(4, "x");
-    return `${letters[0].toUpperCase()}${letters.slice(1).toLowerCase()}@${Math.floor(1000 + Math.random() * 9000)}`;
-}
-
 const BLOOD_GROUPS = ["A+", "A-", "B+", "B-", "O+", "O-", "AB+", "AB-"];
 const GENDERS = ["Male", "Female", "Other"];
 
@@ -151,7 +145,7 @@ export function AddStudentDialog({ onSuccess }: AddStudentDialogProps) {
         }
 
         if (form.create_login && form.password && form.password.length < 8) {
-            newErrors.password = "Password must be at least 8 characters (or leave blank to auto-generate)";
+            newErrors.password = "Password must be at least 8 characters (or leave blank for the default)";
         }
 
         setErrors(newErrors);
@@ -198,7 +192,7 @@ export function AddStudentDialog({ onSuccess }: AddStudentDialogProps) {
             if (form.parent_phone) payload.parent_phone = form.parent_phone.trim();
             if (form.create_login) {
                 payload.create_login = true;
-                payload.password = form.password || generatePassword(form.name);
+                if (form.password) payload.password = form.password; // blank = default rule on the server
             }
 
             const res = await createStudent(payload as any);
@@ -590,10 +584,11 @@ export function AddStudentDialog({ onSuccess }: AddStudentDialogProps) {
                                             <div className="bg-blue-500/10 text-blue-700 dark:text-blue-300 p-3 rounded-lg text-xs flex items-start gap-2">
                                                 <Info className="h-4 w-4 mt-0.5 shrink-0" />
                                                 <p>
-                                                    The student logs in with their email and this password.
-                                                    Leave it blank and a password is generated for you; you'll
-                                                    see it (with Copy and WhatsApp buttons) after saving.
-                                                    {form.parent_email && " The parent gets a login with the parent email and the same password."}
+                                                    Login ID is the student's email. Leave the password blank to use the
+                                                    default: <span className="font-medium">first name + date of birth (DDMMYYYY)</span>,
+                                                    e.g. rahul15082010 (no DOB: first name + father's first name, e.g. rahulsuresh).
+                                                    You'll see it after saving, and the student must set their own password at first login.
+                                                    {form.parent_email && " The parent logs in with the parent email and the same password."}
                                                 </p>
                                             </div>
 
@@ -605,7 +600,7 @@ export function AddStudentDialog({ onSuccess }: AddStudentDialogProps) {
                                                     <Input
                                                         id="student-password"
                                                         type={showPassword ? "text" : "password"}
-                                                        placeholder="Blank = auto-generate (min 8 characters)"
+                                                        placeholder="Blank = default (first name + DOB)"
                                                         value={form.password}
                                                         onChange={(e) => updateField("password", e.target.value)}
                                                         className={`rounded-lg pr-10 ${errors.password ? "border-destructive focus-visible:ring-destructive/30" : ""}`}
