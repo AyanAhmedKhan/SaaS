@@ -124,13 +124,13 @@ export default function StudentLogin({ onBack }: StudentLoginProps) {
             {loginMethod === 'credentials' ? (
               <form onSubmit={handleCredentialsLogin} className="space-y-4">
                 <div className="space-y-2">
-                  <Label htmlFor="studentId" className="text-sm font-medium">Email / Student ID</Label>
+                  <Label htmlFor="studentId" className="text-sm font-medium">Login ID (your email)</Label>
                   <div className="relative">
                     <User className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
                     <Input
                       id="studentId"
                       type="text"
-                      placeholder="Enter your Student ID"
+                      placeholder="Enter your email"
                       value={studentId}
                       onChange={(e) => setStudentId(e.target.value)}
                       className="pl-10 h-12 rounded-xl"
