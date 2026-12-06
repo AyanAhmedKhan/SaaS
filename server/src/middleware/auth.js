@@ -63,8 +63,28 @@ export function isAccountantAllowed(method, path) {
     );
 }
 
+// The token alone can't tell us that an account was switched off or still has the
+// password the office gave out, so look that up (cached briefly to spare the DB).
+const USER_STATUS_TTL_MS = 30_000;
+const userStatusCache = new Map();
+
+async function getUserStatus(userId) {
+    const hit = userStatusCache.get(userId);
+    if (hit && Date.now() - hit.at < USER_STATUS_TTL_MS) return hit;
+    const { rows } = await query('SELECT is_active, must_change_password FROM users WHERE id = $1', [userId]);
+    const status = { exists: !!rows[0], is_active: rows[0]?.is_active !== false, must_change_password: !!rows[0]?.must_change_password, at: Date.now() };
+    userStatusCache.set(userId, status);
+    if (userStatusCache.size > 5000) userStatusCache.clear();
+    return status;
+}
+
+/** Call after changing a user's password / active flag so the next request sees it. */
+export function forgetUserStatus(userId) {
+    if (userId) userStatusCache.delete(userId);
+}
+
 // Verify JWT token middleware — attaches user + institute context
-export function authenticate(req, res, next) {
+export async function authenticate(req, res, next) {
     try {
         const authHeader = req.headers.authorization;
 
@@ -74,12 +94,21 @@ export function authenticate(req, res, next) {
 
         const token = authHeader.split(' ')[1];
         const decoded = jwt.verify(token, JWT_SECRET);
+        const path = req.originalUrl.split('?')[0];
 
         if (decoded.role === 'accountant') {
-            const path = req.originalUrl.split('?')[0];
             if (!isAccountantAllowed(req.method, path)) {
                 throw new AppError('Access denied. The accounts login can only use fee features.', 403);
             }
+        }
+
+        const status = await getUserStatus(decoded.id);
+        if (!status.exists || !status.is_active) {
+            throw new AppError('This account has been deactivated. Please contact the institute.', 401);
+        }
+        // Until the first-login password is replaced, only the auth endpoints work
+        if (status.must_change_password && !/^\/api\/auth(\/|$)/.test(path)) {
+            throw new AppError('Please set a new password before continuing.', 403, { code: 'PASSWORD_CHANGE_REQUIRED' });
         }
 
         req.user = decoded;
@@ -93,10 +122,11 @@ export function authenticate(req, res, next) {
         if (error.name === 'TokenExpiredError') {
             return next(new AppError('Token has expired. Please login again.', 401));
         }
-        if (error.name === 'JsonWebTokenError') {
+        if (error.name === 'JsonWebTokenError' || error.name === 'NotBeforeError') {
             return next(new AppError('Invalid authentication token.', 401));
         }
-        next(new AppError('Authentication failed.', 401));
+        // Anything else (e.g. a database hiccup) is a server error, not a reason to log the user out
+        next(error);
     }
 }
 

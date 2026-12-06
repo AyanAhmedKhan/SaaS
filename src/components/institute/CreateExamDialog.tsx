@@ -7,6 +7,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Loader2, Calendar as CalendarIcon, BookOpen } from "lucide-react";
 import { getClasses, getSubjectsByClass, createExam, getSyllabus } from "@/lib/api";
 import { useToast } from "@/hooks/use-toast";
+import { useAuth } from "@/contexts/AuthContext";
 import type { Class, Subject, SyllabusEntry } from "@/types";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Progress } from "@/components/ui/progress";
@@ -20,6 +21,9 @@ interface CreateExamDialogProps {
 
 export function CreateExamDialog({ open, onOpenChange, onSuccess }: CreateExamDialogProps) {
     const { toast } = useToast();
+    const { isRole } = useAuth();
+    // Teachers schedule exams for a subject they teach; the server refuses subject-less exams from them
+    const subjectRequired = isRole('faculty');
     const [loading, setLoading] = useState(false);
     const [classes, setClasses] = useState<Class[]>([]);
     const [subjects, setSubjects] = useState<Subject[]>([]);
@@ -100,6 +104,10 @@ export function CreateExamDialog({ open, onOpenChange, onSuccess }: CreateExamDi
 
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
+        if (subjectRequired && (!formData.subject_id || formData.subject_id === "none")) {
+            toast({ title: "Subject required", description: "Pick the subject this exam is for.", variant: "destructive" });
+            return;
+        }
         try {
             setLoading(true);
             const res = await createExam({
@@ -193,13 +201,17 @@ export function CreateExamDialog({ open, onOpenChange, onSuccess }: CreateExamDi
                             </div>
 
                             <div className="space-y-2">
-                                <Label>Subject (Optional)</Label>
+                                <Label>
+                                    Subject {subjectRequired ? <span className="text-destructive">*</span> : "(Optional)"}
+                                </Label>
                                 <Select value={formData.subject_id} onValueChange={(v) => setFormData({ ...formData, subject_id: v })} disabled={!formData.class_id}>
                                     <SelectTrigger className="rounded-xl h-11">
                                         <SelectValue placeholder={formData.class_id ? "Select subject" : "Select class first"} />
                                     </SelectTrigger>
                                     <SelectContent>
-                                        <SelectItem value="none" className="text-muted-foreground italic">General / All Subjects</SelectItem>
+                                        {!subjectRequired && (
+                                            <SelectItem value="none" className="text-muted-foreground italic">General / All Subjects</SelectItem>
+                                        )}
                                         {subjects.map(s => (
                                             <SelectItem key={s.id} value={s.id}>{s.name}</SelectItem>
                                         ))}

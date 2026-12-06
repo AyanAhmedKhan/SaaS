@@ -10,14 +10,29 @@ router.use(authenticate, requireInstitute);
 // GET /api/assignments — list assignments
 router.get('/', asyncHandler(async (req, res) => {
   const instId = req.user.role === 'super_admin' ? req.query.institute_id : req.instituteId;
-  const { class_id, subject_id, status, page = '1', limit = '20' } = req.query;
-  const offset = (parseInt(page) - 1) * parseInt(limit);
+  const { class_id, subject_id, status, search } = req.query;
+  const pageNum = Math.max(parseInt(req.query.page) || 1, 1);
+  const limitNum = Math.min(Math.max(parseInt(req.query.limit) || 20, 1), 100);
+  const offset = (pageNum - 1) * limitNum;
   const params = [instId];
 
+  // Students/parents: whether (their) child has handed it in, and the marks
+  let mineSql = '';
+  if (req.user.role === 'student' || req.user.role === 'parent') {
+    params.push(req.user.id);
+    const who = req.user.role === 'student' ? 'st.user_id' : 'st.parent_id';
+    mineSql = `,
+             (SELECT MAX(asb.submitted_at) FROM assignment_submissions asb JOIN students st ON st.id = asb.student_id
+               WHERE asb.assignment_id = a.id AND ${who} = $${params.length}) AS my_submitted_at,
+             (SELECT MAX(asb.marks_obtained) FROM assignment_submissions asb JOIN students st ON st.id = asb.student_id
+               WHERE asb.assignment_id = a.id AND ${who} = $${params.length}) AS my_marks`;
+  }
+
   let sql = `SELECT a.*, c.name AS class_name, c.section, sub.name AS subject_name,
-             t.name AS created_by_name,
-             (SELECT COUNT(*) FROM assignment_submissions asb WHERE asb.assignment_id = a.id) AS submission_count,
-             (SELECT COUNT(*) FROM students s WHERE s.class_id = a.class_id AND s.status='active') AS total_students
+             t.name AS created_by_name${mineSql},
+             (SELECT COUNT(*)::int FROM assignment_submissions asb WHERE asb.assignment_id = a.id) AS submission_count,
+             (SELECT COUNT(*)::int FROM assignment_submissions asb WHERE asb.assignment_id = a.id AND asb.marks_obtained IS NULL) AS ungraded_count,
+             (SELECT COUNT(*)::int FROM students s WHERE s.class_id = a.class_id AND s.status='active') AS total_students
              FROM assignments a
              JOIN classes c ON a.class_id = c.id
              LEFT JOIN subjects sub ON a.subject_id = sub.id
@@ -26,15 +41,13 @@ router.get('/', asyncHandler(async (req, res) => {
 
   if (class_id) { params.push(class_id); sql += ` AND a.class_id = $${params.length}`; }
   if (subject_id) { params.push(subject_id); sql += ` AND a.subject_id = $${params.length}`; }
-  if (status) { params.push(status); sql += ` AND a.status = $${params.length}`; }
+  if (search) { params.push(`%${search}%`); sql += ` AND (a.title ILIKE $${params.length} OR sub.name ILIKE $${params.length})`; }
 
   // scope for teachers
   if (req.user.role === 'faculty') {
     const tr = await query('SELECT id FROM teachers WHERE user_id=$1 AND institute_id=$2', [req.user.id, instId]);
-    if (tr.rows[0]) {
-      params.push(tr.rows[0].id);
-      sql += ` AND (a.teacher_id=$${params.length} OR a.class_id IN (SELECT id FROM classes WHERE class_teacher_id=$${params.length}))`;
-    }
+    params.push(tr.rows[0]?.id || null); // no teacher profile: nothing matches
+    sql += ` AND (a.teacher_id=$${params.length} OR a.class_id IN (SELECT id FROM classes WHERE class_teacher_id=$${params.length}))`;
   }
 
   // scope for students
@@ -50,24 +63,41 @@ router.get('/', asyncHandler(async (req, res) => {
     sql += ` AND a.class_id IN (SELECT class_id FROM students WHERE parent_id = $${params.length}) AND a.status <> 'draft'`;
   }
 
-  const countSql = sql.replace(/SELECT a\.\*[\s\S]*?FROM/, 'SELECT COUNT(*) FROM');
-  sql += ` ORDER BY a.due_date DESC LIMIT $${params.length + 1} OFFSET $${params.length + 2}`;
-  params.push(parseInt(limit), offset);
+  // ?summary=1: header stats over the same filters, across every status (not just this page)
+  const summarySql = req.query.summary === '1'
+    ? `SELECT COUNT(*)::int AS total,
+              COUNT(*) FILTER (WHERE _s.status = 'published')::int AS published,
+              COUNT(*) FILTER (WHERE _s.status = 'draft')::int AS draft,
+              COUNT(*) FILTER (WHERE _s.status = 'closed')::int AS closed,
+              COALESCE(SUM(_s.ungraded_count), 0)::int AS ungraded
+       FROM (${sql}) AS _s`
+    : null;
+  const summaryParams = [...params];
 
-  const [dataRes, countRes] = await Promise.all([
+  if (status) { params.push(status); sql += ` AND a.status = $${params.length}`; }
+
+  const countSql = `SELECT COUNT(*)::int AS count FROM (${sql}) AS _c`;
+  // a.id breaks due-date ties so "Load more" pages never repeat or skip rows
+  sql += ` ORDER BY a.due_date DESC, a.id LIMIT $${params.length + 1} OFFSET $${params.length + 2}`;
+  params.push(limitNum, offset);
+
+  const [dataRes, countRes, summaryRes] = await Promise.all([
     query(sql, params),
     query(countSql, params.slice(0, -2)),
+    summarySql ? query(summarySql, summaryParams) : null,
   ]);
+  const total = Number(countRes.rows[0]?.count ?? 0);
 
   res.json({
     success: true,
     data: {
       assignments: dataRes.rows,
       pagination: {
-        page: parseInt(page), limit: parseInt(limit),
-        total: parseInt(countRes.rows[0]?.count ?? 0),
-        totalPages: Math.ceil(parseInt(countRes.rows[0]?.count ?? 0) / parseInt(limit)),
+        page: pageNum, limit: limitNum,
+        total,
+        totalPages: Math.ceil(total / limitNum),
       },
+      ...(summaryRes ? { summary: summaryRes.rows[0] } : {}),
     },
   });
 }));
@@ -77,7 +107,8 @@ router.get('/:id', asyncHandler(async (req, res) => {
   const instId = req.user.role === 'super_admin' ? req.query.institute_id : req.instituteId;
 
   const asgn = await query(
-    `SELECT a.*, c.name AS class_name, c.section, sub.name AS subject_name, t.name AS created_by_name
+    `SELECT a.*, c.name AS class_name, c.section, sub.name AS subject_name, t.name AS created_by_name,
+            (SELECT COUNT(*)::int FROM students s WHERE s.class_id = a.class_id AND s.status = 'active') AS total_students
      FROM assignments a
      JOIN classes c ON a.class_id = c.id
      LEFT JOIN subjects sub ON a.subject_id = sub.id
@@ -95,6 +126,25 @@ router.get('/:id', asyncHandler(async (req, res) => {
       [req.user.id, asgn.rows[0].class_id]
     );
     if (!own.rows[0] || asgn.rows[0].status === 'draft') throw new AppError('Assignment not found', 404);
+  }
+
+  // Teachers: only assignments they created, or for a class they teach / are class teacher of
+  if (req.user.role === 'faculty') {
+    const tr = await query('SELECT id FROM teachers WHERE user_id=$1 AND institute_id=$2', [req.user.id, instId]);
+    const teacherId = tr.rows[0]?.id;
+    const a = asgn.rows[0];
+    let allowed = !!teacherId && a.teacher_id === teacherId;
+    if (!allowed && teacherId) {
+      const teaches = await query(
+        `SELECT 1 FROM classes WHERE id=$1 AND class_teacher_id=$2
+         UNION ALL SELECT 1 FROM teacher_assignments WHERE class_id=$1 AND teacher_id=$2
+         UNION ALL SELECT 1 FROM class_subjects WHERE class_id=$1 AND teacher_id=$2
+         LIMIT 1`,
+        [a.class_id, teacherId]
+      );
+      allowed = teaches.rowCount > 0;
+    }
+    if (!allowed) throw new AppError('Assignment not found', 404);
   }
 
   let subsQuery = `SELECT asb.*, s.name AS student_name, s.roll_number
@@ -189,13 +239,14 @@ router.put('/:id', authorize('institute_admin', 'faculty', 'super_admin'), async
   const existing = await query('SELECT * FROM assignments WHERE id=$1 AND institute_id=$2', [req.params.id, instId]);
   if (!existing.rows[0]) throw new AppError('Assignment not found', 404);
 
+  let teacherId = null;
   if (req.user.role === 'faculty') {
     const tRec = await query('SELECT id FROM teachers WHERE user_id=$1', [req.user.id]);
-    const teacherId = tRec.rows[0]?.id;
+    teacherId = tRec.rows[0]?.id || null;
     const clsRec = await query('SELECT class_teacher_id FROM classes WHERE id=$1', [existing.rows[0].class_id]);
 
     // Check if they are the original creator OR the class teacher
-    let allowed = existing.rows[0].teacher_id === teacherId || clsRec.rows[0]?.class_teacher_id === teacherId;
+    let allowed = !!teacherId && (existing.rows[0].teacher_id === teacherId || clsRec.rows[0]?.class_teacher_id === teacherId);
 
     // If neither, check if they are the subject teacher for this assignment's subject
     if (!allowed && existing.rows[0].subject_id && teacherId) {
@@ -212,13 +263,39 @@ router.put('/:id', authorize('institute_admin', 'faculty', 'super_admin'), async
   }
 
   const { title, description, instructions, class_id, subject_id, due_date, total_marks, status, attachment_url, allow_late_submission } = req.body;
+
+  // Moving to another class/subject: it must be this institute's and (for teachers) one they teach
+  const newClassId = class_id || existing.rows[0].class_id;
+  const newSubjectId = (subject_id && subject_id !== 'none') ? subject_id : existing.rows[0].subject_id;
+  let newYearId = null;
+  if (newClassId !== existing.rows[0].class_id || newSubjectId !== existing.rows[0].subject_id) {
+    const clsRec = await query('SELECT academic_year_id FROM classes WHERE id=$1 AND institute_id=$2', [newClassId, instId]);
+    if (!clsRec.rows[0]) throw new AppError('Class not found', 400);
+    const subRec = await query('SELECT 1 FROM subjects WHERE id=$1 AND institute_id=$2', [newSubjectId, instId]);
+    if (!subRec.rows[0]) throw new AppError('Subject not found', 400);
+    if (newClassId !== existing.rows[0].class_id) newYearId = clsRec.rows[0].academic_year_id;
+
+    if (req.user.role === 'faculty') {
+      const hasGlobalPermission = await checkFacultyPermission(req, newClassId, 'manage_assignments');
+      if (!hasGlobalPermission) {
+        const subCheck = await query(
+          'SELECT 1 FROM teacher_assignments WHERE teacher_id=$1 AND class_id=$2 AND subject_id=$3',
+          [teacherId, newClassId, newSubjectId]
+        );
+        if (subCheck.rowCount === 0) {
+          throw new AppError('You can only move an assignment to a class and subject you teach', 403);
+        }
+      }
+    }
+  }
+
   await query(
     `UPDATE assignments SET title=COALESCE($1,title), description=COALESCE($2,description), instructions=COALESCE($3,instructions),
-     class_id=COALESCE($4,class_id), subject_id=COALESCE($5,subject_id),
+     class_id=$4, subject_id=$5, academic_year_id=COALESCE($13,academic_year_id),
      due_date=COALESCE($6,due_date), total_marks=COALESCE($7,total_marks), status=COALESCE($8,status),
      attachment_url=COALESCE($9,attachment_url), allow_late_submission=COALESCE($10,allow_late_submission), updated_at=NOW()
      WHERE id=$11 AND institute_id=$12`,
-    [title, description, instructions, class_id, (subject_id && subject_id !== 'none') ? subject_id : null, due_date, total_marks, status, attachment_url, allow_late_submission, req.params.id, instId]
+    [title, description, instructions, newClassId, newSubjectId, due_date, total_marks, status, attachment_url, allow_late_submission, req.params.id, instId, newYearId]
   );
 
   const { rows } = await query('SELECT * FROM assignments WHERE id=$1', [req.params.id]);
@@ -286,7 +363,8 @@ router.post('/:id/submit', authorize('student'), asyncHandler(async (req, res) =
   await query(
     `INSERT INTO assignment_submissions (id, assignment_id, student_id, submission_text, file_url, is_late, submitted_at)
      VALUES ($1,$2,$3,$4,$5,$6,NOW())
-     ON CONFLICT (assignment_id, student_id) DO UPDATE SET submission_text=$4, file_url=$5, is_late=$6, submitted_at=NOW()`,
+     ON CONFLICT (assignment_id, student_id) DO UPDATE SET submission_text=$4, file_url=$5, is_late=$6, submitted_at=NOW(),
+       marks_obtained=NULL, teacher_remarks=NULL, graded_by=NULL, graded_at=NULL, updated_at=NOW()`,
     [id, req.params.id, sr.rows[0].id, submission_text || null, file_url || null, isLate]
   );
 
@@ -299,11 +377,15 @@ router.put('/:assignmentId/submissions/:submissionId/grade',
   asyncHandler(async (req, res) => {
     const instId = req.user.role === 'super_admin' ? req.body.institute_id : req.instituteId;
     const { marks_obtained, teacher_remarks } = req.body;
-    if (marks_obtained === undefined) throw new AppError('marks_obtained required', 400);
+    if (marks_obtained === undefined || marks_obtained === null || marks_obtained === '') throw new AppError('marks_obtained required', 400);
+    const marks = Number(marks_obtained);
+    if (!Number.isFinite(marks)) throw new AppError('Marks must be a number', 400);
 
     // Verify assignment belongs to institute
-    const asgn = await query('SELECT id, class_id, subject_id, teacher_id FROM assignments WHERE id=$1 AND institute_id=$2', [req.params.assignmentId, instId]);
+    const asgn = await query('SELECT id, class_id, subject_id, teacher_id, total_marks FROM assignments WHERE id=$1 AND institute_id=$2', [req.params.assignmentId, instId]);
     if (!asgn.rows[0]) throw new AppError('Assignment not found', 404);
+    const totalMarks = Number(asgn.rows[0].total_marks ?? 100);
+    if (marks < 0 || marks > totalMarks) throw new AppError(`Marks must be between 0 and ${totalMarks}`, 400);
 
     if (req.user.role === 'faculty') {
       const tRec = await query('SELECT id FROM teachers WHERE user_id=$1', [req.user.id]);
@@ -331,7 +413,7 @@ router.put('/:assignmentId/submissions/:submissionId/grade',
     await query(
       `UPDATE assignment_submissions SET marks_obtained=$1, teacher_remarks=$2, graded_by=$3, graded_at=NOW(), updated_at=NOW()
        WHERE id=$4`,
-      [marks_obtained, teacher_remarks || null, req.user.id, req.params.submissionId]
+      [marks, teacher_remarks || null, req.user.id, req.params.submissionId]
     );
 
     const { rows } = await query('SELECT * FROM assignment_submissions WHERE id=$1', [req.params.submissionId]);

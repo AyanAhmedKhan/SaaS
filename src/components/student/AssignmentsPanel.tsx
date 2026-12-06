@@ -1,3 +1,4 @@
+import { isPastDeadline } from "@/lib/utils";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { FileText, CheckCircle2, AlertCircle, Clock } from "lucide-react";
@@ -25,7 +26,7 @@ const statusConfig: Record<Status, { icon: typeof AlertCircle; color: string; la
 
 function mapStatus(submissionStatus?: string | null, dueDate?: string): Status {
   if (submissionStatus === "submitted" || submissionStatus === "graded") return "submitted";
-  if (dueDate && new Date(dueDate) < new Date()) return "late";
+  if (isPastDeadline(dueDate)) return "late";
   return "pending";
 }
 

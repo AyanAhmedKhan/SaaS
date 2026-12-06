@@ -12,8 +12,8 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
-import { createAssignment, updateAssignment } from "@/lib/api";
-import type { Assignment, Class, Subject } from "@/types";
+import { createAssignment, updateAssignment, getSubjectsByClass } from "@/lib/api";
+import type { Assignment, Class } from "@/types";
 import { Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { format } from "date-fns";
@@ -23,7 +23,6 @@ interface AssignmentDialogProps {
   onOpenChange: (open: boolean) => void;
   assignment: Assignment | null;
   classes: Class[];
-  subjects: Subject[];
   onSuccess: () => void;
 }
 
@@ -32,11 +31,12 @@ export function AssignmentDialog({
   onOpenChange,
   assignment,
   classes,
-  subjects,
   onSuccess,
 }: AssignmentDialogProps) {
-  console.log('[AssignmentDialog] Rendered with open:', open);
   const [loading, setLoading] = useState(false);
+  // Subjects of the chosen class (for a teacher: only the ones they teach there)
+  const [subjects, setSubjects] = useState<{ id: string; name: string }[]>([]);
+  const [subjectsLoading, setSubjectsLoading] = useState(false);
   const [formData, setFormData] = useState({
     title: "",
     description: "",
@@ -79,6 +79,34 @@ export function AssignmentDialog({
       });
     }
   }, [assignment, open]);
+
+  // Load the chosen class's subjects; drop a picked subject the class doesn't have
+  useEffect(() => {
+    const classId = formData.class_id;
+    if (!open || !classId) { setSubjects([]); setSubjectsLoading(false); return; }
+    let cancelled = false;
+    setSubjectsLoading(true);
+    getSubjectsByClass(classId)
+      .then((res) => {
+        if (cancelled) return;
+        const list = (res.data?.subjects ?? []).map(s => ({ id: s.id, name: s.name }));
+        // Editing: keep the assignment's current subject selectable even if it is no longer linked
+        if (assignment && assignment.class_id === classId && assignment.subject_id
+          && !list.some(s => s.id === assignment.subject_id)) {
+          list.push({ id: assignment.subject_id, name: assignment.subject_name || "Current subject" });
+        }
+        setSubjects(list);
+        setFormData(f => (f.class_id !== classId || !f.subject_id || list.some(s => s.id === f.subject_id))
+          ? f : { ...f, subject_id: "" });
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setSubjects([]);
+        toast.error(err instanceof Error ? err.message : "Failed to load subjects");
+      })
+      .finally(() => { if (!cancelled) setSubjectsLoading(false); });
+    return () => { cancelled = true; };
+  }, [open, formData.class_id, assignment]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -155,10 +183,16 @@ export function AssignmentDialog({
               <Select
                 value={formData.subject_id}
                 onValueChange={(value) => setFormData({ ...formData, subject_id: value })}
+                disabled={!formData.class_id}
                 required
               >
                 <SelectTrigger>
-                  <SelectValue placeholder="Select subject" />
+                  <SelectValue placeholder={
+                    !formData.class_id ? "Select a class first"
+                      : subjectsLoading ? "Loading subjects..."
+                        : subjects.length === 0 ? "No subjects for this class"
+                          : "Select subject"
+                  } />
                 </SelectTrigger>
                 <SelectContent>
                   {subjects.map(sub => (

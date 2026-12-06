@@ -13,9 +13,9 @@ import {
   Loader2, Calendar, Users, FileText, Download, CheckCircle2,
   Clock, AlertCircle, ExternalLink
 } from "lucide-react";
+import { toast } from "sonner";
 import {
   AlertDialog,
-  AlertDialogAction,
   AlertDialogCancel,
   AlertDialogContent,
   AlertDialogDescription,
@@ -51,10 +51,11 @@ export function AssignmentDetailsDialog({
     }
   }, [open, assignmentId]);
 
-  const loadDetails = async () => {
+  // quiet: refresh in place (after grading) without the full-dialog spinner
+  const loadDetails = async (quiet = false) => {
     if (!assignmentId) return;
-    
-    setLoading(true);
+
+    if (!quiet) setLoading(true);
     try {
       const response = await getAssignmentDetails(assignmentId);
       if (response.success && response.data) {
@@ -62,16 +63,18 @@ export function AssignmentDetailsDialog({
         setSubmissions(response.data.submissions || []);
       }
     } catch (error) {
-      console.error("Failed to load assignment details:", error);
+      if (!quiet) { setAssignment(null); setSubmissions([]); }
+      toast.error(error instanceof Error ? error.message : "Failed to load assignment details");
     } finally {
-      setLoading(false);
+      if (!quiet) setLoading(false);
     }
   };
 
   const handleGradeClick = (submission: AssignmentSubmission) => {
     setGradingSubmission(submission);
     setGradeForm({
-      marks_obtained: String(submission.marks_obtained || ""),
+      // keep a previous grade of 0 (|| would blank it)
+      marks_obtained: submission.marks_obtained != null ? String(submission.marks_obtained) : "",
       teacher_remarks: submission.teacher_remarks || "",
     });
     setGradeDialogOpen(true);
@@ -80,19 +83,31 @@ export function AssignmentDetailsDialog({
   const handleGradeSubmit = async () => {
     if (!gradingSubmission || !assignmentId) return;
 
+    const marks = Number(gradeForm.marks_obtained); // Number keeps half marks (7.5)
+    const total = Number(assignment?.total_marks ?? 100);
+    if (gradeForm.marks_obtained.trim() === "" || !Number.isFinite(marks)) {
+      toast.error("Enter the marks obtained");
+      return;
+    }
+    if (marks < 0 || marks > total) {
+      toast.error(`Marks must be between 0 and ${total}`);
+      return;
+    }
+
     setSubmitting(true);
     try {
       await gradeSubmission(assignmentId, gradingSubmission.id, {
-        marks_obtained: parseInt(gradeForm.marks_obtained),
+        marks_obtained: marks,
         teacher_remarks: gradeForm.teacher_remarks,
       });
-      
-      await loadDetails();
+
+      toast.success(`Grade saved for ${gradingSubmission.student_name || "the student"}`);
       setGradeDialogOpen(false);
       setGradingSubmission(null);
+      await loadDetails(true);
       onSuccess();
     } catch (error) {
-      console.error("Failed to grade submission:", error);
+      toast.error(error instanceof Error ? error.message : "Failed to save the grade");
     } finally {
       setSubmitting(false);
     }
@@ -280,7 +295,7 @@ export function AssignmentDetailsDialog({
       </Dialog>
 
       {/* Grade Dialog */}
-      <AlertDialog open={gradeDialogOpen} onOpenChange={setGradeDialogOpen}>
+      <AlertDialog open={gradeDialogOpen} onOpenChange={(o) => { if (!submitting) setGradeDialogOpen(o); }}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>Grade Submission</AlertDialogTitle>
@@ -302,6 +317,7 @@ export function AssignmentDetailsDialog({
                 placeholder="Enter marks"
                 min="0"
                 max={assignment?.total_marks}
+                step="any"
               />
               <p className="text-xs text-muted-foreground">Out of {assignment?.total_marks}</p>
             </div>
@@ -320,10 +336,11 @@ export function AssignmentDetailsDialog({
 
           <AlertDialogFooter>
             <AlertDialogCancel disabled={submitting}>Cancel</AlertDialogCancel>
-            <AlertDialogAction onClick={handleGradeSubmit} disabled={submitting || !gradeForm.marks_obtained}>
+            {/* A plain Button: AlertDialogAction would close before the save finishes */}
+            <Button onClick={handleGradeSubmit} disabled={submitting || gradeForm.marks_obtained.trim() === ""}>
               {submitting && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}
               Submit Grade
-            </AlertDialogAction>
+            </Button>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>

@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback } from "react";
-import { Plus, Search, GraduationCap, Calendar, Clock, AlertCircle, Loader2, BarChart2, Building2 } from "lucide-react";
+import { Plus, Search, GraduationCap, Calendar, AlertCircle, Loader2, BarChart2, Building2 } from "lucide-react";
 import { DashboardLayout } from "@/components/layout/DashboardLayout";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -12,17 +12,23 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { getExams, getClasses, getSubjectsByClass } from "@/lib/api";
+import { getExams, getClasses } from "@/lib/api";
 import { useAuth } from "@/contexts/AuthContext";
-import type { Exam, Class as ClassType, Subject } from "@/types";
+import { useToast } from "@/hooks/use-toast";
+import type { Exam, Class as ClassType, Pagination } from "@/types";
 import { CreateExamDialog } from "@/components/institute/CreateExamDialog";
 import { ExamDetailsDialog } from "@/components/institute/ExamDetailsDialog";
 import { InstituteSelector } from "@/components/InstituteSelector";
 import type { Institute } from "@/types";
 
+const PAGE_SIZE = 24;
+
 export default function Exams() {
   const { isRole } = useAuth();
+  const { toast } = useToast();
   const [exams, setExams] = useState<Exam[]>([]);
+  const [pagination, setPagination] = useState<Pagination | null>(null);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [classes, setClasses] = useState<ClassType[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -55,9 +61,19 @@ export default function Exams() {
     }
   };
 
+  const buildParams = useCallback((page: number) => {
+    const params: Record<string, string> = { page: String(page), limit: String(PAGE_SIZE) };
+    if (classFilter !== "all" && !isViewOnly) params.class_id = classFilter;
+    if (statusFilter !== "all") params.status = statusFilter;
+    if (searchQuery) params.search = searchQuery;
+    if (isSuperAdmin && selectedInstituteId) params.institute_id = selectedInstituteId;
+    return params;
+  }, [classFilter, statusFilter, searchQuery, isSuperAdmin, selectedInstituteId, isViewOnly]);
+
   const fetchData = useCallback(async () => {
     if (isSuperAdmin && !selectedInstituteId) {
       setExams([]);
+      setPagination(null);
       setClasses([]);
       setLoading(false);
       return;
@@ -65,22 +81,18 @@ export default function Exams() {
     try {
       setLoading(true);
       setError(null);
-      const params: Record<string, string> = {};
-      if (classFilter !== "all") params.class_id = classFilter;
-      if (statusFilter !== "all") params.status = statusFilter;
-      if (searchQuery) params.search = searchQuery;
-      if (isSuperAdmin && selectedInstituteId) params.institute_id = selectedInstituteId;
-
       const classParams = isSuperAdmin && selectedInstituteId ? { institute_id: selectedInstituteId } : {};
       const [examRes, classRes] = await Promise.all([
-        getExams(params),
-        getClasses(classParams),
+        getExams(buildParams(1)),
+        // students/parents only ever see their own class(es); they get no class filter
+        isViewOnly ? Promise.resolve(null) : getClasses(classParams),
       ]);
 
       if (examRes.success && examRes.data) {
-        setExams((examRes.data as { exams: Exam[] }).exams || []);
+        setExams(examRes.data.exams || []);
+        setPagination(examRes.data.pagination ?? null);
       }
-      if (classRes.success && classRes.data) {
+      if (classRes?.success && classRes.data) {
         setClasses((classRes.data as { classes: ClassType[] }).classes || []);
       }
     } catch (err) {
@@ -89,7 +101,29 @@ export default function Exams() {
     } finally {
       setLoading(false);
     }
-  }, [classFilter, statusFilter, searchQuery, isSuperAdmin, selectedInstituteId]);
+  }, [buildParams, isSuperAdmin, selectedInstituteId, isViewOnly]);
+
+  const loadMore = async () => {
+    if (!pagination || loadingMore) return;
+    setLoadingMore(true);
+    try {
+      const res = await getExams(buildParams(pagination.page + 1));
+      if (res.success && res.data) {
+        const more = res.data.exams || [];
+        setExams(prev => {
+          const seen = new Set(prev.map(e => e.id));
+          return [...prev, ...more.filter(e => !seen.has(e.id))];
+        });
+        setPagination(res.data.pagination ?? null);
+      }
+    } catch (err) {
+      toast({ title: "Error", description: err instanceof Error ? err.message : "Failed to load more exams", variant: "destructive" });
+    } finally {
+      setLoadingMore(false);
+    }
+  };
+
+  const hasMore = !!pagination && pagination.page < pagination.totalPages;
 
   useEffect(() => {
     const debounce = setTimeout(fetchData, 300);
@@ -183,15 +217,17 @@ export default function Exams() {
                 />
               </div>
               <div className="flex gap-3">
-                <Select value={classFilter} onValueChange={setClassFilter}>
-                  <SelectTrigger className="w-[160px] h-11 rounded-xl bg-muted/30 border-transparent">
-                    <SelectValue placeholder="All Classes" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="all">All Classes</SelectItem>
-                    {classes.map(c => <SelectItem key={c.id} value={c.id}>{c.name} {c.section}</SelectItem>)}
-                  </SelectContent>
-                </Select>
+                {!isViewOnly && (
+                  <Select value={classFilter} onValueChange={setClassFilter}>
+                    <SelectTrigger className="w-[160px] h-11 rounded-xl bg-muted/30 border-transparent">
+                      <SelectValue placeholder="All Classes" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="all">All Classes</SelectItem>
+                      {classes.map(c => <SelectItem key={c.id} value={c.id}>{c.name} {c.section}</SelectItem>)}
+                    </SelectContent>
+                  </Select>
+                )}
                 <Select value={statusFilter} onValueChange={setStatusFilter}>
                   <SelectTrigger className="w-[160px] h-11 rounded-xl bg-muted/30 border-transparent">
                     <SelectValue placeholder="All Status" />
@@ -303,6 +339,21 @@ export default function Exams() {
                 </CardContent>
               </Card>
             ))}
+          </div>
+        )}
+
+        {/* Paging */}
+        {!loading && !error && exams.length > 0 && pagination && (
+          <div className="flex flex-col items-center gap-3 pb-4">
+            <p className="text-xs text-muted-foreground">
+              Showing {exams.length} of {pagination.total} exam{pagination.total === 1 ? "" : "s"}
+            </p>
+            {hasMore && (
+              <Button variant="outline" onClick={loadMore} disabled={loadingMore} className="rounded-xl">
+                {loadingMore && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}
+                Load more
+              </Button>
+            )}
           </div>
         )}
           </>

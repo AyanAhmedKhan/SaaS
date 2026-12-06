@@ -101,8 +101,18 @@ class ApiClient {
             const retryResponse = await fetch(url, { ...options, headers });
             const retryData: ApiResponse<T> = await retryResponse.json();
             if (retryResponse.ok) return retryData;
+            // The session is fine now; this request failed for its own reason (e.g. validation)
+            if (retryResponse.status !== 401) {
+              throw new ApiError(
+                retryData.error?.message || `Request failed with status ${retryResponse.status}`,
+                retryResponse.status,
+                retryData.error
+              );
+            }
           }
           this.clearToken();
+          // Tell the app the session is gone so it shows the login page instead of empty screens
+          if (token && typeof window !== 'undefined') window.dispatchEvent(new Event('auth:session-expired'));
         }
 
         const errorMessage =
@@ -122,7 +132,7 @@ class ApiClient {
         error instanceof Error ? error.message : 'An unexpected error occurred';
       console.error(`[API] Network error on ${endpoint}:`, message);
       throw new ApiError(
-        'Unable to connect to server. Please check your connection.',
+        "Can't reach the server. Check your internet; if the site was idle it can take up to a minute to wake up, so please try again.",
         0,
         { code: 'NETWORK_ERROR', message }
       );
@@ -710,32 +720,115 @@ export async function updateFeeStructure(id: string, data: Partial<FeeStructure>
   return api.put<{ structure: FeeStructure }>(`/fees/structures/${id}`, data);
 }
 
-export async function deleteFeeStructure(id: string) {
-  return api.delete(`/fees/structures/${id}`);
+/** A ledger row: the payment plus student / class / fee details and the running balance of that fee. */
+export interface FeeLedgerPayment extends FeePayment {
+  roll_number?: string;
+  class_id?: string | null;
+  section?: string | null;
+  fee_name?: string;
+  fee_type?: string;
+  frequency?: FeeStructure['frequency'];
+  total_fee_amount?: number;
+  recorded_by_name?: string | null;
+  /** Amount of this fee due so far for the student (recurring fees count the periods started). */
+  fee_amount_due?: number;
+  /** Whole-year amount of this fee (the most that can be paid). */
+  fee_year_total?: number;
+  /** Everything the student has paid towards this fee, this payment included. */
+  fee_total_paid?: number;
+  created_at?: string;
+}
+
+/** One fee that applies to a student, with what is due so far and what was paid. */
+export interface StudentFeeBreakdown extends FeeStructure {
+  amount_due: number;
+  year_total: number;
+  total_paid: number;
+  pending_amount: number;
+  max_payable: number;
+}
+
+export interface StudentFeeSummary {
+  totalDue: number;
+  totalPaid: number;
+  totalFee: number;
+  yearTotal: number;
+}
+
+export interface FeeDefaulter {
+  id: string;
+  name: string;
+  roll_number: string;
+  phone?: string | null;
+  parent_name?: string | null;
+  parent_phone?: string | null;
+  class_name?: string | null;
+  section?: string | null;
+  total_fee: number;
+  total_paid: number;
+  pending_amount: number;
+}
+
+export interface FeeSummaryReportRow {
+  fee_structure_id: string;
+  fee_name: string;
+  fee_type: string;
+  frequency: string;
+  class_id: string | null;
+  class_name: string;
+  section: string | null;
+  total_students: number | string;
+  fee_amount: number;
+  total_due: number;
+  total_collected: number;
+  total_pending: number;
+}
+
+/** Body for recording / editing a payment. Status and receipt number (if blank) are set by the server. */
+export interface FeePaymentInput {
+  student_id?: string;
+  fee_structure_id?: string;
+  paid_amount: number;
+  payment_method?: FeePayment['payment_method'];
+  receipt_number?: string;
+  remarks?: string;
+  paid_date?: string;
+  institute_id?: string;
+}
+
+const withQuery = (path: string, params?: Record<string, string>) => {
+  const qs = params
+    ? new URLSearchParams(Object.entries(params).filter(([, v]) => v !== undefined && v !== '')).toString()
+    : '';
+  return qs ? `${path}?${qs}` : path;
+};
+
+export async function deleteFeeStructure(id: string, params?: Record<string, string>) {
+  return api.delete(withQuery(`/fees/structures/${id}`, params));
 }
 
 export async function getFeePayments(params?: Record<string, string>) {
-  return api.get<{ payments: FeePayment[]; pagination: Pagination }>('/fees/payments', params);
+  return api.get<{ payments: FeeLedgerPayment[]; pagination: Pagination }>('/fees/payments', params);
 }
 
-export async function recordFeePayment(data: Partial<FeePayment>) {
+export async function recordFeePayment(data: FeePaymentInput) {
   return api.post<{ payment: FeePayment }>('/fees/payments', data);
 }
 
-export async function updateFeePayment(id: string, data: Partial<FeePayment>) {
+export async function updateFeePayment(id: string, data: FeePaymentInput) {
   return api.put<{ payment: FeePayment }>(`/fees/payments/${id}`, data);
 }
 
-export async function deleteFeePayment(id: string) {
-  return api.delete(`/fees/payments/${id}`);
+export async function deleteFeePayment(id: string, params?: Record<string, string>) {
+  return api.delete(withQuery(`/fees/payments/${id}`, params));
 }
 
-export async function getStudentFees(studentId: string) {
-  return api.get<{ student: unknown; feeBreakdown: unknown[]; payments: FeePayment[]; summary: { totalDue: number; totalPaid: number; totalFee: number } }>(`/fees/student/${studentId}`);
+export async function getStudentFees(studentId: string, params?: Record<string, string>) {
+  return api.get<{ student: Student; feeBreakdown: StudentFeeBreakdown[]; payments: FeeLedgerPayment[]; summary: StudentFeeSummary }>(`/fees/student/${studentId}`, params);
 }
 
 export async function getFeeDefaulters(params?: Record<string, string>) {
-  return api.get<{ defaulters: unknown[] }>('/fees/defaulters', params);
+  return api.get<{ defaulters: FeeDefaulter[] }>('/fees/defaulters', params);
 }
 
 // ═══════════════════════════════════════════
@@ -852,8 +945,8 @@ export async function getReportCard(studentId: string) {
   return api.get<{ student: Student; examResults: unknown[]; attendance: { total: string; present: string; percentage: string }; remarks: TeacherRemark[] }>(`/reports/report-card/${studentId}`);
 }
 
-export async function getFeeSummary() {
-  return api.get<{ feeSummary: unknown[] }>('/reports/fee-summary');
+export async function getFeeSummary(params?: Record<string, string>) {
+  return api.get<{ feeSummary: FeeSummaryReportRow[] }>('/reports/fee-summary', params);
 }
 
 

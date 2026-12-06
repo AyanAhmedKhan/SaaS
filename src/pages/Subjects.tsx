@@ -426,7 +426,7 @@ export default function Subjects() {
                                             {canManage && (
                                                 <DropdownMenu>
                                                     <DropdownMenuTrigger asChild>
-                                                        <Button variant="ghost" size="icon" className="h-7 w-7 sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100 transition-opacity" aria-label="Subject actions">
+                                                        <Button variant="ghost" size="icon" className="h-7 w-7 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100 transition-opacity" aria-label="Subject actions">
                                                             <MoreVertical className="h-3.5 w-3.5" />
                                                         </Button>
                                                     </DropdownMenuTrigger>

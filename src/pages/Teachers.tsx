@@ -94,7 +94,7 @@ export default function Teachers() {
       setError(null);
       const params: Record<string, string> = {};
       if (searchQuery) params.search = searchQuery;
-      if (statusFilter !== "all") params.status = statusFilter;
+      params.status = statusFilter; // "all" = every status; the API defaults to active only
       if (isSuperAdmin && selectedInstituteId) params.institute_id = selectedInstituteId;
 
       const response = await getTeachers(params);
@@ -296,7 +296,7 @@ export default function Teachers() {
                       </div>
                       <DropdownMenu>
                         <DropdownMenuTrigger asChild>
-                          <Button variant="ghost" size="icon" className="h-8 w-8 shrink-0 sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100 transition-opacity" aria-label="Teacher actions">
+                          <Button variant="ghost" size="icon" className="h-8 w-8 shrink-0 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100 transition-opacity" aria-label="Teacher actions">
                             <MoreVertical className="h-4 w-4" />
                           </Button>
                         </DropdownMenuTrigger>
@@ -428,7 +428,7 @@ export default function Teachers() {
       )}
       {assignTeacher && (
         <AssignTeacherDialog
-          teacher={assignTeacher}
+          teacher={teachers.find(t => t.id === assignTeacher.id) || assignTeacher}
           open={!!assignTeacher}
           onOpenChange={(open) => { if (!open) setAssignTeacher(null); }}
           onSuccess={fetchTeachers}

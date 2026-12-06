@@ -65,7 +65,7 @@ const HEADER_ALIASES: Record<string, Field> = {
 
 /** "Father's Name" → "fathers_name", "Roll No." → "roll_no", strips Excel's BOM */
 const normaliseHeader = (h: string) =>
-    h.replace(/^﻿/, "").trim().toLowerCase().replace(/['’.]/g, "").replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
+    h.replace(/^\uFEFF/, "").trim().toLowerCase().replace(/['’.]/g, "").replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
 
 export function BulkImportDialog({ onSuccess }: BulkImportDialogProps) {
     const [open, setOpen] = useState(false);

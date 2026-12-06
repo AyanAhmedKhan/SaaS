@@ -1,4 +1,5 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
+import { toast } from "sonner";
 import { Plus, Search, FileText, Calendar, Clock, CheckCircle2, AlertCircle, Loader2, Upload, ChevronRight, Award } from "lucide-react";
 import { DashboardLayout } from "@/components/layout/DashboardLayout";
 import { Button } from "@/components/ui/button";
@@ -15,10 +16,12 @@ import {
 } from "@/components/ui/select";
 import { getAssignments, getClasses, getSubjects } from "@/lib/api";
 import { useAuth } from "@/contexts/AuthContext";
-import { cn } from "@/lib/utils";
+import { cn, isPastDeadline } from "@/lib/utils";
 import type { Assignment, Class as ClassType, Subject } from "@/types";
 import { AssignmentManagement } from "@/components/teacher/AssignmentManagement";
 import { StudentAssignmentDetailsDialog } from "@/components/student/StudentAssignmentDetailsDialog";
+
+const PAGE_SIZE = 30;
 
 export default function Assignments() {
   const { isRole } = useAuth();
@@ -51,24 +54,36 @@ function StudentAssignments() {
   const [subjectFilter, setSubjectFilter] = useState("all");
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [selectedAssignment, setSelectedAssignment] = useState<Assignment | null>(null);
+  const [page, setPage] = useState(1);
+  const [totalCount, setTotalCount] = useState(0);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const requestRef = useRef(0);
+
+  const listParams = useCallback((p: number) => {
+    const params: Record<string, string> = { page: String(p), limit: String(PAGE_SIZE) };
+    if (classFilter !== "all") params.class_id = classFilter;
+    if (subjectFilter !== "all") params.subject_id = subjectFilter;
+    if (searchQuery) params.search = searchQuery;
+    return params;
+  }, [classFilter, subjectFilter, searchQuery]);
 
   const fetchData = useCallback(async () => {
+    const reqId = ++requestRef.current;
     try {
       setLoading(true);
       setError(null);
-      const params: Record<string, string> = {};
-      if (classFilter !== "all") params.class_id = classFilter;
-      if (subjectFilter !== "all") params.subject_id = subjectFilter;
-      if (searchQuery) params.search = searchQuery;
 
       const [assignRes, classRes, subjectRes] = await Promise.all([
-        getAssignments(params),
+        getAssignments(listParams(1)),
         getClasses(),
         getSubjects(),
       ]);
+      if (reqId !== requestRef.current) return; // filters changed meanwhile
 
       if (assignRes.success && assignRes.data) {
-        setAssignments((assignRes.data as { assignments: Assignment[] }).assignments || []);
+        setAssignments(assignRes.data.assignments || []);
+        setTotalCount(Number(assignRes.data.pagination?.total ?? 0));
+        setPage(1);
       }
       if (classRes.success && classRes.data) {
         setClasses((classRes.data as { classes: ClassType[] }).classes || []);
@@ -77,21 +92,45 @@ function StudentAssignments() {
         setSubjects((subjectRes.data as { subjects: Subject[] }).subjects || []);
       }
     } catch (err) {
+      if (reqId !== requestRef.current) return;
       const message = err instanceof Error ? err.message : "Failed to load assignments";
       setError(message);
     } finally {
-      setLoading(false);
+      if (reqId === requestRef.current) setLoading(false);
     }
-  }, [classFilter, subjectFilter, searchQuery]);
+  }, [listParams]);
 
   useEffect(() => {
     const debounce = setTimeout(fetchData, 300);
     return () => clearTimeout(debounce);
   }, [fetchData]);
 
-  const getStatusBadge = (status: string, dueDate: string) => {
+  const loadMore = async () => {
+    const reqId = requestRef.current;
+    setLoadingMore(true);
+    try {
+      const res = await getAssignments(listParams(page + 1));
+      if (reqId !== requestRef.current) return; // list was reloaded meanwhile
+      if (res.success && res.data) {
+        const rows = res.data.assignments || [];
+        setAssignments(prev => [...prev, ...rows.filter(r => !prev.some(p => p.id === r.id))]);
+        setTotalCount(Number(res.data.pagination?.total ?? 0));
+        setPage(page + 1);
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to load more assignments");
+    } finally {
+      setLoadingMore(false);
+    }
+  };
+
+  const getStatusBadge = (a: Assignment & { my_submitted_at?: string | null; my_marks?: number | null }) => {
+    const { status, due_date: dueDate } = a;
+    if (a.my_submitted_at) {
+      return <Badge className="bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20 shadow-none hover:bg-emerald-500/20 px-2 py-0.5"><CheckCircle2 className="w-3 h-3 mr-1" /> {a.my_marks != null ? `Graded ${a.my_marks}/${a.total_marks}` : "Submitted"}</Badge>;
+    }
+    const isOverdue = isPastDeadline(dueDate);
     const daysLeft = Math.ceil((new Date(dueDate).getTime() - Date.now()) / 86400000);
-    const isOverdue = daysLeft < 0;
 
     if (status === "closed" || isOverdue) {
       return <Badge variant="destructive" className="bg-red-500/10 text-red-600 dark:text-red-400 border-red-500/20 shadow-none hover:bg-red-500/20 px-2 py-0.5"><AlertCircle className="w-3 h-3 mr-1" /> Closed</Badge>;
@@ -196,21 +235,21 @@ function StudentAssignments() {
           <div className="grid gap-4 sm:gap-6 grid-cols-1 md:grid-cols-2 lg:grid-cols-3">
             {assignments.map((assignment, idx) => {
               const days = Math.ceil((new Date(assignment.due_date).getTime() - Date.now()) / 86400000);
-              const isOverdue = days < 0;
-              const isActive = days >= 0;
+              const isOverdue = isPastDeadline(assignment.due_date);
+              const isActive = !isOverdue;
 
               return (
                 <Card
                   key={assignment.id}
                   onClick={() => { setSelectedAssignment(assignment); setDetailsOpen(true); }}
                   className="group cursor-pointer hover:shadow-xl transition-all duration-300 animate-slide-in-up border-border/40 hover:border-primary/30 overflow-hidden bg-card/60 backdrop-blur"
-                  style={{ animationDelay: `${idx * 50}ms` }}
+                  style={{ animationDelay: `${Math.min(idx % PAGE_SIZE, 12) * 50}ms` }}
                 >
                   <div className="h-1.5 w-full bg-gradient-to-r from-blue-500 to-purple-500 opacity-50 group-hover:opacity-100 transition-opacity" />
                   <CardContent className="p-5 sm:p-6 flex flex-col h-full relative">
                     {/* Status absolute right */}
                     <div className="absolute top-5 right-5 z-10">
-                      {getStatusBadge(assignment.status, assignment.due_date)}
+                      {getStatusBadge(assignment)}
                     </div>
 
                     {/* Icon & Subject */}
@@ -259,6 +298,16 @@ function StudentAssignments() {
                 </Card>
               )
             })}
+          </div>
+        )}
+
+        {!loading && !error && assignments.length < totalCount && (
+          <div className="flex flex-col items-center gap-2">
+            <p className="text-xs text-muted-foreground">Showing {assignments.length} of {totalCount}</p>
+            <Button variant="outline" onClick={loadMore} disabled={loadingMore}>
+              {loadingMore && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}
+              Load more
+            </Button>
           </div>
         )}
 

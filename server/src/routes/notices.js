@@ -45,9 +45,11 @@ router.get('/', asyncHandler(async (req, res) => {
   if (!['super_admin', 'institute_admin'].includes(req.user.role)) {
     params.push(req.user.role);
     sql += ` AND (n.target_roles IS NULL OR $${params.length} = ANY(n.target_roles))`;
+    // Unpublished and expired notices are only visible to admins
+    sql += ` AND COALESCE(n.is_published, true) AND (n.expires_at IS NULL OR n.expires_at > NOW())`;
   }
 
-  const countSql = sql.replace(/SELECT n\.\*[\s\S]*?FROM/, 'SELECT COUNT(*) FROM');
+  const countSql = `SELECT COUNT(*) AS count FROM (${sql}) AS _c`;
   sql += ` ORDER BY n.created_at DESC LIMIT $${params.length + 1} OFFSET $${params.length + 2}`;
   params.push(parseInt(limit), offset);
 
@@ -139,11 +141,13 @@ router.put('/:id', authorize('institute_admin', 'faculty', 'super_admin'), async
 // DELETE /api/notices/:id
 router.delete('/:id', authorize('institute_admin', 'super_admin'), asyncHandler(async (req, res) => {
   const instId = req.user.role === 'super_admin' ? req.query.institute_id : req.instituteId;
-  const existing = await query('SELECT id FROM notices WHERE id=$1 AND institute_id=$2', [req.params.id, instId]);
+  const existing = req.user.role === 'super_admin' && !instId
+    ? await query('SELECT id, institute_id FROM notices WHERE id=$1', [req.params.id])
+    : await query('SELECT id, institute_id FROM notices WHERE id=$1 AND institute_id=$2', [req.params.id, instId]);
   if (!existing.rows[0]) throw new AppError('Notice not found', 404);
 
   await query('DELETE FROM notices WHERE id=$1', [req.params.id]);
-  await logAudit({ instituteId: instId, userId: req.user.id, action: 'delete_notice', entityType: 'notice', entityId: req.params.id, req });
+  await logAudit({ instituteId: existing.rows[0].institute_id, userId: req.user.id, action: 'delete_notice', entityType: 'notice', entityId: req.params.id, req });
   res.json({ success: true, message: 'Notice deleted' });
 }));
 

@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { query } from '../db/connection.js';
-import { authenticate, requireInstitute } from '../middleware/auth.js';
+import { authenticate, authorize, requireInstitute } from '../middleware/auth.js';
 import { AppError, asyncHandler } from '../middleware/errorHandler.js';
 
 const router = Router();
@@ -11,9 +11,9 @@ router.get('/exam-results', asyncHandler(async (req, res) => {
   const role = req.user.role;
   const instId = role === 'super_admin' ? req.query.institute_id : req.instituteId;
   const { exam_id, subject_id } = req.query;
-  // class_id / student_id filters only for admin roles
-  const class_id = (role === 'super_admin' || role === 'institute_admin') ? req.query.class_id : null;
-  const student_id = (role === 'super_admin' || role === 'institute_admin') ? req.query.student_id : null;
+  // class_id / student_id narrow the results further for every role
+  const class_id = req.query.class_id || null; // role scoping below still applies (it is ANDed)
+  const student_id = req.query.student_id || null;
   const params = [instId];
 
   let sql = `SELECT er.*, s.name AS student_name, s.roll_number,
@@ -58,9 +58,9 @@ router.get('/exam-results', asyncHandler(async (req, res) => {
 router.get('/performance-trend', asyncHandler(async (req, res) => {
   const role = req.user.role;
   const instId = role === 'super_admin' ? req.query.institute_id : req.instituteId;
-  // class_id / student_id filters only for admin roles
-  const class_id = (role === 'super_admin' || role === 'institute_admin') ? req.query.class_id : null;
-  const student_id = (role === 'super_admin' || role === 'institute_admin') ? req.query.student_id : null;
+  // class_id / student_id narrow the results further for every role
+  const class_id = req.query.class_id || null; // role scoping below still applies (it is ANDed)
+  const student_id = req.query.student_id || null;
   const params = [instId];
 
   let where = 'er.institute_id = $1';
@@ -84,6 +84,8 @@ router.get('/performance-trend', asyncHandler(async (req, res) => {
 
   if (student_id) { params.push(student_id); where += ` AND er.student_id = $${params.length}`; }
   if (class_id) { params.push(class_id); where += ` AND s.class_id = $${params.length}`; }
+  // Absent students are stored with 0 marks: keep them out of the averages
+  where += ' AND NOT COALESCE(er.is_absent, false)';
 
   const { rows } = await query(
     `SELECT e.name AS exam, sub.name AS subject,
@@ -114,16 +116,17 @@ router.get('/performance-trend', asyncHandler(async (req, res) => {
 }));
 
 // GET /api/reports/class-summary — per-class overview, faculty-scoped if needed
-router.get('/class-summary', asyncHandler(async (req, res) => {
+router.get('/class-summary', authorize('institute_admin', 'super_admin', 'faculty'), asyncHandler(async (req, res) => {
   const role = req.user.role;
   const instId = role === 'super_admin' ? req.query.institute_id : req.instituteId;
 
   let sql = `SELECT c.id, c.name AS class_name, c.section,
        COUNT(DISTINCT s.id) AS student_count,
-       (SELECT ROUND(COUNT(*) FILTER (WHERE ar.status='present')::NUMERIC/NULLIF(COUNT(*),0)*100,1)
+       (SELECT ROUND(COUNT(*) FILTER (WHERE ar.status IN ('present','late'))::NUMERIC/NULLIF(COUNT(*),0)*100,1)
         FROM attendance_records ar WHERE ar.class_id=c.id) AS avg_attendance,
        (SELECT ROUND(AVG(er.marks_obtained::NUMERIC/NULLIF(e2.total_marks,0)*100)::numeric,1)
-        FROM exam_results er JOIN exams e2 ON er.exam_id=e2.id JOIN students st ON er.student_id=st.id WHERE st.class_id=c.id) AS avg_performance
+        FROM exam_results er JOIN exams e2 ON er.exam_id=e2.id JOIN students st ON er.student_id=st.id
+        WHERE st.class_id=c.id AND NOT COALESCE(er.is_absent, false)) AS avg_performance
      FROM classes c
      LEFT JOIN students s ON s.class_id=c.id AND s.status='active'
      WHERE c.institute_id=$1`;
@@ -177,8 +180,8 @@ router.get('/report-card/:studentId', asyncHandler(async (req, res) => {
   );
 
   const attendance = await query(
-    `SELECT COUNT(*) AS total, COUNT(*) FILTER (WHERE status='present') AS present,
-       ROUND(COUNT(*) FILTER (WHERE status='present')::NUMERIC/NULLIF(COUNT(*),0)*100,1) AS percentage
+    `SELECT COUNT(*) AS total, COUNT(*) FILTER (WHERE status IN ('present','late')) AS present,
+       ROUND(COUNT(*) FILTER (WHERE status IN ('present','late'))::NUMERIC/NULLIF(COUNT(*),0)*100,1) AS percentage
      FROM attendance_records WHERE student_id=$1 AND institute_id=$2`,
     [studentId, instId]
   );
@@ -200,21 +203,27 @@ router.get('/report-card/:studentId', asyncHandler(async (req, res) => {
 }));
 
 // GET /api/reports/fee-summary — institute-wide fee overview
-router.get('/fee-summary', asyncHandler(async (req, res) => {
+router.get('/fee-summary', authorize('institute_admin', 'super_admin', 'accountant'), asyncHandler(async (req, res) => {
   const instId = req.user.role === 'super_admin' ? req.query.institute_id : req.instituteId;
+  // Shared fee-dues SQL (recurring fees, current academic year, active structures) lives in fees.js
+  const { feeDuesSql, feeInCurrentYearSql, money } = await import('./fees.js');
 
+  // total_due / total_pending: what active students owe so far (pending never negative per student).
+  // total_collected comes straight from fee_payments, so payments of students who later left still count.
   const { rows } = await query(
-    `SELECT fs.fee_type, fs.class_id, COALESCE(c.name, 'All Classes') AS class_name,
-       COUNT(DISTINCT s.id) AS total_students,
+    `SELECT fs.id AS fee_structure_id, fs.name AS fee_name, fs.fee_type, fs.frequency, fs.class_id,
+       COALESCE(c.name, 'All Classes') AS class_name, c.section,
+       COUNT(d.student_id) AS total_students,
        fs.amount AS fee_amount,
-       COALESCE(SUM(fp.paid_amount),0) AS total_collected,
-       fs.amount * COUNT(DISTINCT s.id) - COALESCE(SUM(fp.paid_amount),0) AS total_pending
+       ${money('COALESCE(SUM(d.amount_due), 0)')} AS total_due,
+       ${money(`COALESCE((SELECT SUM(fp.paid_amount) FROM fee_payments fp
+                          WHERE fp.fee_structure_id = fs.id AND fp.institute_id = fs.institute_id), 0)`)} AS total_collected,
+       ${money('COALESCE(SUM(d.pending_amount), 0)')} AS total_pending
      FROM fee_structures fs
      LEFT JOIN classes c ON fs.class_id = c.id
-     LEFT JOIN students s ON (s.class_id = c.id OR fs.class_id IS NULL) AND s.institute_id = fs.institute_id AND s.status='active'
-     LEFT JOIN fee_payments fp ON fp.fee_structure_id = fs.id AND fp.student_id = s.id AND fp.status IN ('paid','partial')
-     WHERE fs.institute_id = $1
-     GROUP BY fs.id, fs.fee_type, fs.class_id, c.name, fs.amount
+     LEFT JOIN (${feeDuesSql({ inst: '$1' })}) d ON d.fee_structure_id = fs.id
+     WHERE fs.institute_id = $1 AND COALESCE(fs.is_active, true) AND ${feeInCurrentYearSql('fs')}
+     GROUP BY fs.id, fs.name, fs.fee_type, fs.frequency, fs.class_id, c.name, c.section, fs.amount
      ORDER BY c.name NULLS LAST, fs.fee_type`,
     [instId]
   );

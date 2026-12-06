@@ -21,6 +21,9 @@ import { bulkPromoteStudents, getAcademicYears, getClasses } from "@/lib/api";
 import { useToast } from "@/hooks/use-toast";
 import type { Student, AcademicYear, Class as ClassType } from "@/types";
 
+// The classes API also returns the class's academic year name
+type ClassWithYear = ClassType & { academic_year_name?: string };
+
 interface BulkPromoteDialogProps {
     open: boolean;
     onOpenChange: (open: boolean) => void;
@@ -30,7 +33,7 @@ interface BulkPromoteDialogProps {
 
 export function BulkPromoteDialog({ open, onOpenChange, selectedStudents, onSuccess }: BulkPromoteDialogProps) {
     const [academicYears, setAcademicYears] = useState<AcademicYear[]>([]);
-    const [classes, setClasses] = useState<ClassType[]>([]);
+    const [classes, setClasses] = useState<ClassWithYear[]>([]);
     const [targetYearId, setTargetYearId] = useState("");
     const [targetClassId, setTargetClassId] = useState("");
     const [promotionType, setPromotionType] = useState("promoted");
@@ -51,10 +54,12 @@ export function BulkPromoteDialog({ open, onOpenChange, selectedStudents, onSucc
                 getAcademicYears(),
                 getClasses()
             ]);
+            setTargetClassId("");
             if (ayRes.success && ayRes.data) {
-                setAcademicYears(ayRes.data.academicYears || []);
+                // Archived years are closed: their classes are hidden everywhere
+                setAcademicYears((ayRes.data.academicYears || []).filter(a => !a.is_archived));
                 // Set default to current year
-                const cur = ayRes.data.academicYears.find(a => a.is_current);
+                const cur = ayRes.data.academicYears.find(a => a.is_current && !a.is_archived);
                 if (cur) setTargetYearId(cur.id);
             }
             if (classRes.success && classRes.data) {
@@ -66,6 +71,9 @@ export function BulkPromoteDialog({ open, onOpenChange, selectedStudents, onSucc
             setLoadingConfig(false);
         }
     };
+
+    // Students take the year of the class they move into, so list that year's classes
+    const yearClasses = classes.filter(c => !targetYearId || c.academic_year_id === targetYearId);
 
     const handlePromote = async () => {
         if (selectedStudents.length === 0) return;
@@ -154,7 +162,11 @@ export function BulkPromoteDialog({ open, onOpenChange, selectedStudents, onSucc
 
                         <div className="space-y-2">
                             <Label>Target Academic Year</Label>
-                            <Select value={targetYearId} onValueChange={setTargetYearId}>
+                            <Select value={targetYearId} onValueChange={(val) => {
+                                setTargetYearId(val);
+                                // The class decides the student's year: drop a class from another year
+                                if (!classes.some(c => c.id === targetClassId && c.academic_year_id === val)) setTargetClassId('');
+                            }}>
                                 <SelectTrigger>
                                     <SelectValue placeholder="Select Academic Year" />
                                 </SelectTrigger>
@@ -176,13 +188,18 @@ export function BulkPromoteDialog({ open, onOpenChange, selectedStudents, onSucc
                                         <SelectValue placeholder="Select Class to move them to" />
                                     </SelectTrigger>
                                     <SelectContent>
-                                        {classes.map(c => (
+                                        {yearClasses.map(c => (
                                             <SelectItem key={c.id} value={c.id}>
-                                                {c.name} - {c.section}
+                                                {c.name} - {c.section}{c.academic_year_name ? ` (${c.academic_year_name})` : ''}
                                             </SelectItem>
                                         ))}
                                     </SelectContent>
                                 </Select>
+                                {targetYearId && yearClasses.length === 0 && (
+                                    <p className="text-xs text-muted-foreground">
+                                        This academic year has no classes yet. Create them on the Classes page first.
+                                    </p>
+                                )}
                             </div>
                         )}
 

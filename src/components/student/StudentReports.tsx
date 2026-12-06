@@ -288,7 +288,7 @@ export default function StudentReports() {
                             value={`${personalStats.overallAtt.toFixed(1)}%`}
                             sub={
                                 personalStats.attSubjectCount === -1
-                                    ? `${overallAttFromDash!.present}/${overallAttFromDash!.total} days present`
+                                    ? `${overallAttFromDash!.present}/${overallAttFromDash!.total} classes attended`
                                     : personalStats.attSubjectCount === 0
                                         ? "No records yet"
                                         : `${attStats.length} subject${attStats.length !== 1 ? "s" : ""} tracked`

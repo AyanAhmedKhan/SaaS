@@ -7,6 +7,17 @@ import { AppError, asyncHandler } from '../middleware/errorHandler.js';
 const router = Router();
 router.use(authenticate, requireInstitute);
 
+/** A grade band needs a grade and a 0-100 range whose minimum is not above its maximum. */
+function checkGrade({ grade, min_percentage, max_percentage } = {}) {
+  const min = Number(min_percentage), max = Number(max_percentage);
+  if (!grade || min_percentage === undefined || max_percentage === undefined || min_percentage === null || max_percentage === null) {
+    throw new AppError('grade, min_percentage, max_percentage required', 400);
+  }
+  if (Number.isNaN(min) || Number.isNaN(max) || min < 0 || max > 100 || min > max) {
+    throw new AppError(`Grade ${grade}: the range must be between 0 and 100, with the minimum not above the maximum`, 400);
+  }
+}
+
 // GET /api/grading — list grading system for the institute
 router.get('/', asyncHandler(async (req, res) => {
   const instId = req.user.role === 'super_admin' ? req.query.institute_id : req.instituteId;
@@ -20,16 +31,15 @@ router.get('/', asyncHandler(async (req, res) => {
 // POST /api/grading — create a grade entry
 router.post('/', authorize('institute_admin', 'super_admin'), asyncHandler(async (req, res) => {
   const instId = req.user.role === 'super_admin' ? req.body.institute_id : req.instituteId;
-  const { grade, min_percentage, max_percentage, grade_point, description } = req.body;
-  if (!grade || min_percentage === undefined || max_percentage === undefined) {
-    throw new AppError('grade, min_percentage, max_percentage required', 400);
-  }
+  const { grade, min_percentage, max_percentage, grade_point, name } = req.body;
+  checkGrade({ grade, min_percentage, max_percentage });
 
+  // grading_systems has a required "name" (the band's label; defaults to the grade) and no description column
   const id = `grd_${randomUUID().replace(/-/g, '').substring(0, 10)}`;
   await query(
-    `INSERT INTO grading_systems (id, institute_id, grade, min_percentage, max_percentage, grade_point, description)
+    `INSERT INTO grading_systems (id, institute_id, name, grade, min_percentage, max_percentage, grade_point)
      VALUES ($1,$2,$3,$4,$5,$6,$7)`,
-    [id, instId, grade, min_percentage, max_percentage, grade_point||null, description||null]
+    [id, instId, name || grade, grade, min_percentage, max_percentage, grade_point ?? null]
   );
 
   const { rows } = await query('SELECT * FROM grading_systems WHERE id=$1', [id]);
@@ -42,6 +52,7 @@ router.post('/bulk', authorize('institute_admin', 'super_admin'), asyncHandler(a
   const instId = req.user.role === 'super_admin' ? req.body.institute_id : req.instituteId;
   const { grades } = req.body;
   if (!Array.isArray(grades)) throw new AppError('grades[] required', 400);
+  grades.forEach((g) => checkGrade(g || {}));
 
   const client = await getClient();
   try {
@@ -51,9 +62,9 @@ router.post('/bulk', authorize('institute_admin', 'super_admin'), asyncHandler(a
     for (const g of grades) {
       const id = `grd_${randomUUID().replace(/-/g, '').substring(0, 10)}`;
       await client.query(
-        `INSERT INTO grading_systems (id, institute_id, grade, min_percentage, max_percentage, grade_point, description)
+        `INSERT INTO grading_systems (id, institute_id, name, grade, min_percentage, max_percentage, grade_point)
        VALUES ($1,$2,$3,$4,$5,$6,$7)`,
-        [id, instId, g.grade, g.min_percentage, g.max_percentage, g.grade_point||null, g.description||null]
+        [id, instId, g.name || g.grade, g.grade, g.min_percentage, g.max_percentage, g.grade_point ?? null]
       );
     }
     await client.query('COMMIT');
@@ -75,13 +86,13 @@ router.put('/:id', authorize('institute_admin', 'super_admin'), asyncHandler(asy
   const existing = await query('SELECT id FROM grading_systems WHERE id=$1 AND institute_id=$2', [req.params.id, instId]);
   if (!existing.rows[0]) throw new AppError('Grade entry not found', 404);
 
-  const { grade, min_percentage, max_percentage, grade_point, description } = req.body;
+  const { grade, min_percentage, max_percentage, grade_point, name } = req.body;
   await query(
     `UPDATE grading_systems SET grade=COALESCE($1,grade), min_percentage=COALESCE($2,min_percentage),
      max_percentage=COALESCE($3,max_percentage), grade_point=COALESCE($4,grade_point),
-     description=COALESCE($5,description)
+     name=COALESCE($5,name)
      WHERE id=$6 AND institute_id=$7`,
-    [grade, min_percentage, max_percentage, grade_point, description, req.params.id, instId]
+    [grade || null, min_percentage ?? null, max_percentage ?? null, grade_point ?? null, name || null, req.params.id, instId]
   );
 
   const { rows } = await query('SELECT * FROM grading_systems WHERE id=$1', [req.params.id]);

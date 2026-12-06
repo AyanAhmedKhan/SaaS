@@ -66,8 +66,8 @@ export default function Settings() {
             toast({ title: "Error", description: "Please fill in all password fields.", variant: "destructive" });
             return;
         }
-        if (newPassword.length < 6) {
-            toast({ title: "Error", description: "New password must be at least 6 characters.", variant: "destructive" });
+        if (newPassword.length < 8) {
+            toast({ title: "Error", description: "New password must be at least 8 characters.", variant: "destructive" });
             return;
         }
         if (newPassword !== confirmPassword) {
@@ -100,7 +100,7 @@ export default function Settings() {
             const res = await updateNotificationPreferences({
                 email_notifications: emailNotif,
                 whatsapp_notifications: whatsappNotif,
-                phone: phone || undefined,
+                phone: phone.trim(),
             });
             if (res.success) {
                 toast({ title: "Saved", description: "Notification preferences updated." });
@@ -219,7 +219,7 @@ export default function Settings() {
                                             type={showNewPassword ? "text" : "password"}
                                             value={newPassword}
                                             onChange={(e) => setNewPassword(e.target.value)}
-                                            placeholder="Enter new password (min 6 chars)"
+                                            placeholder="Enter new password (min 8 chars)"
                                             className="pr-10 h-9 sm:h-10 text-xs sm:text-sm"
                                         />
                                         <button

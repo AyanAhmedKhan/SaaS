@@ -50,13 +50,18 @@ interface ExamResult {
   exam_type?: string;
 }
 
+/** Fees that apply to the student this academic year (amounts due so far, not invoices). */
 interface FeeSummary {
   total_fees: number;
   paid_count: number;
   pending_count: number;
   total_amount: number;
   total_paid: number;
+  pending_amount?: number;
 }
+
+const formatRupees = (amount: number) =>
+  `₹${(Math.round((Number(amount) || 0) * 100) / 100).toLocaleString("en-IN", { maximumFractionDigits: 2 })}`;
 
 interface Remark {
   id: string;
@@ -118,7 +123,10 @@ export default function StudentProfilePage() {
   const avgScore = examResults.length > 0
     ? Math.round(examResults.reduce((s, e) => s + (e.marks_obtained / (e.total_marks || 100)) * 100, 0) / examResults.length)
     : 0;
-  const feeDue = (feeSummary?.total_amount || 0) - (feeSummary?.total_paid || 0);
+  // Pending is worked out per fee on the server (never negative), so an advance on one fee doesn't hide dues on another
+  const feeDue = feeSummary?.pending_amount != null
+    ? Math.max(0, Number(feeSummary.pending_amount) || 0)
+    : Math.max(0, (Number(feeSummary?.total_amount) || 0) - (Number(feeSummary?.total_paid) || 0));
 
   if (loading) {
     return (
@@ -201,7 +209,7 @@ export default function StudentProfilePage() {
               </div>
               <div className="p-4 text-center">
                 <p className={`text-2xl font-bold ${feeDue > 0 ? "text-red-600" : "text-emerald-600"}`}>
-                  ₹{feeDue.toLocaleString("en-IN")}
+                  {formatRupees(feeDue)}
                 </p>
                 <p className="text-xs text-muted-foreground mt-0.5">Fee Due</p>
               </div>
@@ -331,10 +339,10 @@ export default function StudentProfilePage() {
             </CardHeader>
             <CardContent>
               <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-                <StatMini label="Total Amount" value={`₹${Number(feeSummary.total_amount).toLocaleString("en-IN")}`} color="text-foreground" />
-                <StatMini label="Paid" value={`₹${Number(feeSummary.total_paid).toLocaleString("en-IN")}`} color="text-emerald-600" />
-                <StatMini label="Due" value={`₹${feeDue.toLocaleString("en-IN")}`} color={feeDue > 0 ? "text-red-600" : "text-emerald-600"} />
-                <StatMini label="Pending Invoices" value={Number(feeSummary.pending_count)} color="text-amber-600" />
+                <StatMini label="Due So Far" value={formatRupees(feeSummary.total_amount)} color="text-foreground" />
+                <StatMini label="Paid" value={formatRupees(feeSummary.total_paid)} color="text-emerald-600" />
+                <StatMini label="Pending" value={formatRupees(feeDue)} color={feeDue > 0 ? "text-red-600" : "text-emerald-600"} />
+                <StatMini label="Fees Pending" value={Number(feeSummary.pending_count) || 0} color="text-amber-600" />
               </div>
             </CardContent>
           </Card>

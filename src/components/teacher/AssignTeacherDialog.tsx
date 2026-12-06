@@ -83,14 +83,18 @@ export function AssignTeacherDialog({
             return;
         }
 
-        // Check for duplicate
-        const isDuplicate = teacher.assignments?.some(
+        // Check for duplicate. An existing pair may still be made the class teacher
+        // (the server updates the assignment instead of adding a new one).
+        const existing = teacher.assignments?.find(
             (a) => a.class_id === selectedClassId && a.subject_id === selectedSubjectId
         );
-        if (isDuplicate) {
+        const makingClassTeacher = !!existing && isClassTeacher && !existing.is_class_teacher;
+        if (existing && !makingClassTeacher) {
             toast({
                 title: "Already Assigned",
-                description: "This teacher is already assigned to this class-subject pair.",
+                description: existing.is_class_teacher
+                    ? "This teacher is already assigned to this class-subject pair as the class teacher."
+                    : "This teacher is already assigned to this class-subject pair. Turn on \"Assign as Class Teacher\" to make them the class teacher.",
                 variant: "destructive",
             });
             return;
@@ -105,8 +109,10 @@ export function AssignTeacherDialog({
             });
             if (res.success) {
                 toast({
-                    title: "Assignment Added",
-                    description: `${teacher.name} has been assigned successfully.`,
+                    title: makingClassTeacher ? "Class Teacher Set" : "Assignment Added",
+                    description: makingClassTeacher
+                        ? `${teacher.name} is now the class teacher.`
+                        : `${teacher.name} has been assigned successfully.`,
                 });
                 setSelectedClassId("");
                 setSelectedSubjectId("");
@@ -121,6 +127,22 @@ export function AssignTeacherDialog({
             });
         } finally {
             setIsSubmitting(false);
+        }
+    };
+
+    const [removingId, setRemovingId] = useState<string | null>(null);
+    const handleRemove = async (a: TeacherAssignment) => {
+        if (!a.id) return;
+        if (!window.confirm(`Remove ${teacher.name} from ${a.class_name || "this class"} · ${a.subject_name || "this subject"}?`)) return;
+        setRemovingId(a.id);
+        try {
+            await api.delete(`/teachers/${teacher.id}/assign/${a.id}`);
+            toast({ title: "Assignment removed" });
+            onSuccess();
+        } catch (err: any) {
+            toast({ title: "Error", description: err?.message || "Failed to remove assignment.", variant: "destructive" });
+        } finally {
+            setRemovingId(null);
         }
     };
 
@@ -189,6 +211,18 @@ export function AssignTeacherDialog({
                                                 <Badge variant="outline" className="text-[10px]">
                                                     Subject Teacher
                                                 </Badge>
+                                                {a.id && (
+                                                    <Button
+                                                        variant="ghost"
+                                                        size="icon"
+                                                        className="h-7 w-7 text-muted-foreground hover:text-destructive"
+                                                        title="Remove this assignment"
+                                                        disabled={removingId === a.id}
+                                                        onClick={() => handleRemove(a)}
+                                                    >
+                                                        {removingId === a.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <X className="h-3.5 w-3.5" />}
+                                                    </Button>
+                                                )}
                                             </div>
                                         </div>
                                     ))}

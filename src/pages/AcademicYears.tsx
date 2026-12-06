@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback } from "react";
-import { Plus, Calendar, AlertCircle, Loader2, CheckCircle2, Archive, CalendarDays, KeyRound, Check, Building2 } from "lucide-react";
+import { Plus, Calendar, AlertCircle, Loader2, CheckCircle2, Archive, ArchiveRestore, CalendarDays, KeyRound, Check, Building2 } from "lucide-react";
 import { DashboardLayout } from "@/components/layout/DashboardLayout";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
@@ -13,6 +13,16 @@ import {
     DialogTitle,
     DialogTrigger,
 } from "@/components/ui/dialog";
+import {
+    AlertDialog,
+    AlertDialogAction,
+    AlertDialogCancel,
+    AlertDialogContent,
+    AlertDialogDescription,
+    AlertDialogFooter,
+    AlertDialogHeader,
+    AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { getAcademicYears, createAcademicYear, updateAcademicYear, archiveAcademicYear } from "@/lib/api";
@@ -30,16 +40,24 @@ const formSchema = z.object({
     start_date: z.string().min(1, "Start date is required"),
     end_date: z.string().min(1, "End date is required"),
     is_current: z.boolean().default(false),
+}).refine((v) => !v.start_date || !v.end_date || v.end_date > v.start_date, {
+    message: "End date must be after the start date",
+    path: ["end_date"],
 });
+
+// The list API also returns how many classes and active students each year has
+type YearRow = AcademicYear & { class_count?: number; active_student_count?: number };
 
 export default function AcademicYears() {
     const { isRole } = useAuth();
     const { toast } = useToast();
-    const [academicYears, setAcademicYears] = useState<AcademicYear[]>([]);
+    const [academicYears, setAcademicYears] = useState<YearRow[]>([]);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
     const [createOpen, setCreateOpen] = useState(false);
     const [submitting, setSubmitting] = useState(false);
+    const [archiveTarget, setArchiveTarget] = useState<YearRow | null>(null);
+    const [archiving, setArchiving] = useState(false);
     
     // Super admin institute selection
     const [selectedInstituteId, setSelectedInstituteId] = useState<string | null>(() => {
@@ -145,13 +163,31 @@ export default function AcademicYears() {
     const handleArchive = async (id: string) => {
         if (!canManage) return;
         try {
+            setArchiving(true);
             const res = await archiveAcademicYear(id);
             if (res.success) {
-                toast({ title: "Success", description: "Academic year archived successfully." });
+                toast({ title: "Success", description: "Academic year archived. You can unarchive it any time." });
+                setArchiveTarget(null);
                 fetchData();
             }
         } catch (err) {
             const message = err instanceof Error ? err.message : "Failed to archive year";
+            toast({ title: "Error", description: message, variant: "destructive" });
+        } finally {
+            setArchiving(false);
+        }
+    };
+
+    const handleUnarchive = async (ay: YearRow) => {
+        if (!canManage) return;
+        try {
+            const res = await updateAcademicYear(ay.id, { is_archived: false });
+            if (res.success) {
+                toast({ title: "Success", description: `${ay.name} is open again. Its classes are back in the pickers.` });
+                fetchData();
+            }
+        } catch (err) {
+            const message = err instanceof Error ? err.message : "Failed to unarchive year";
             toast({ title: "Error", description: message, variant: "destructive" });
         }
     };
@@ -314,11 +350,17 @@ export default function AcademicYears() {
                                                         <Check className="h-4 w-4 mr-1.5 text-emerald-500" />
                                                         Set Current
                                                     </Button>
-                                                    <Button variant="ghost" size="sm" className="text-destructive hover:text-destructive hover:bg-destructive/10" onClick={() => handleArchive(ay.id)}>
+                                                    <Button variant="ghost" size="sm" className="text-destructive hover:text-destructive hover:bg-destructive/10" onClick={() => setArchiveTarget(ay)}>
                                                         <Archive className="h-4 w-4 mr-1.5" />
                                                         Archive
                                                     </Button>
                                                 </>
+                                            )}
+                                            {ay.is_archived && canManage && (
+                                                <Button variant="outline" size="sm" onClick={() => handleUnarchive(ay)}>
+                                                    <ArchiveRestore className="h-4 w-4 mr-1.5" />
+                                                    Unarchive
+                                                </Button>
                                             )}
                                             {ay.is_current && canManage && (
                                                 <Button variant="ghost" size="sm" className="w-full text-primary hover:text-primary hover:bg-primary/10" asChild>
@@ -347,6 +389,43 @@ export default function AcademicYears() {
                     </div>
                 )}
             </div>
+
+            {/* Archive confirmation */}
+            <AlertDialog open={!!archiveTarget} onOpenChange={(open) => { if (!open && !archiving) setArchiveTarget(null); }}>
+                <AlertDialogContent>
+                    <AlertDialogHeader>
+                        <AlertDialogTitle>Archive {archiveTarget?.name}?</AlertDialogTitle>
+                        <AlertDialogDescription asChild>
+                            <div className="space-y-2 text-sm text-muted-foreground">
+                                <p>
+                                    Its {archiveTarget?.class_count ?? ""} class{archiveTarget?.class_count === 1 ? "" : "es"} will disappear from class lists
+                                    and pickers (students, attendance, fees, timetable). Nothing is deleted, and you can unarchive it later.
+                                </p>
+                                {(archiveTarget?.active_student_count ?? 0) > 0 && (
+                                    <p className="font-medium text-destructive">
+                                        {archiveTarget?.active_student_count} active student{archiveTarget?.active_student_count === 1 ? " is" : "s are"} still
+                                        in this year. Promote or move them to another year's classes first.
+                                    </p>
+                                )}
+                            </div>
+                        </AlertDialogDescription>
+                    </AlertDialogHeader>
+                    <AlertDialogFooter>
+                        <AlertDialogCancel disabled={archiving}>Cancel</AlertDialogCancel>
+                        <AlertDialogAction
+                            className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+                            disabled={archiving}
+                            onClick={(e) => {
+                                e.preventDefault(); // keep the dialog open until the archive finishes
+                                if (archiveTarget) void handleArchive(archiveTarget.id);
+                            }}
+                        >
+                            {archiving && <Loader2 className="h-4 w-4 animate-spin mr-2" />}
+                            Archive
+                        </AlertDialogAction>
+                    </AlertDialogFooter>
+                </AlertDialogContent>
+            </AlertDialog>
         </DashboardLayout>
     );
 }

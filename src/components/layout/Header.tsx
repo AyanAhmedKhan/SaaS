@@ -15,11 +15,16 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { getNotices } from "@/lib/api";
 import { useAuth } from "@/contexts/AuthContext";
-import type { Notice } from "@/types";
+import type { Notice, UserRole } from "@/types";
 import { BRAND } from "@/lib/brand";
 
-// Pages the accounts login can open (see App.tsx routes)
-const ACCOUNTANT_PAGES = new Set(["/fees", "/students", "/notices", "/settings"]);
+// Role lists mirror the ProtectedRoute roles in App.tsx, so search never offers a page that bounces to /dashboard
+const ADMIN: UserRole[] = ['super_admin', 'institute_admin'];
+const STAFF: UserRole[] = ['super_admin', 'institute_admin', 'faculty'];
+const ACADEMIC: UserRole[] = ['super_admin', 'institute_admin', 'faculty', 'student', 'parent'];
+
+// The bell badge counts notices posted in the last 7 days
+const BADGE_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 
 const pageNames: Record<string, string> = {
   '/dashboard': 'Dashboard',
@@ -40,18 +45,18 @@ const pageNames: Record<string, string> = {
 };
 
 // All navigable pages for the search
-const searchablePages = [
-  { name: "Dashboard", path: "/dashboard", keywords: ["home", "overview", "stats"] },
-  { name: "Students", path: "/students", keywords: ["student", "pupils", "learners", "enrollment"] },
-  { name: "Teachers", path: "/teachers", keywords: ["teacher", "staff", "faculty", "instructor"] },
-  { name: "Attendance", path: "/attendance", keywords: ["absent", "present", "attendance", "late"] },
-  { name: "Timetable", path: "/timetable", keywords: ["schedule", "period", "class", "time table"] },
-  { name: "Syllabus", path: "/syllabus", keywords: ["curriculum", "topic", "chapter", "lesson"] },
-  { name: "Reports", path: "/reports", keywords: ["report", "analytics", "performance", "trend"] },
-  { name: "Notices", path: "/notices", keywords: ["notice", "announcement", "bulletin", "circular"] },
-  { name: "Assignments", path: "/assignments", keywords: ["homework", "task", "submission", "assignment"] },
-  { name: "Exams", path: "/exams", keywords: ["exam", "test", "quiz", "assessment", "result"] },
-  { name: "Fee Management", path: "/fees", keywords: ["fee", "payment", "dues", "tuition", "money"] },
+const searchablePages: { name: string; path: string; keywords: string[]; roles?: UserRole[] }[] = [
+  { name: "Dashboard", path: "/dashboard", keywords: ["home", "overview", "stats"], roles: ACADEMIC },
+  { name: "Students", path: "/students", keywords: ["student", "pupils", "learners", "enrollment"], roles: [...STAFF, 'accountant'] },
+  { name: "Teachers", path: "/teachers", keywords: ["teacher", "staff", "faculty", "instructor"], roles: ADMIN },
+  { name: "Attendance", path: "/attendance", keywords: ["absent", "present", "attendance", "late"], roles: ACADEMIC },
+  { name: "Timetable", path: "/timetable", keywords: ["schedule", "period", "class", "time table"], roles: ACADEMIC },
+  { name: "Syllabus", path: "/syllabus", keywords: ["curriculum", "topic", "chapter", "lesson"], roles: ACADEMIC },
+  { name: "Reports", path: "/reports", keywords: ["report", "analytics", "performance", "trend"], roles: [...STAFF, 'student'] },
+  { name: "Notices", path: "/notices", keywords: ["notice", "announcement", "bulletin", "circular"], roles: [...ACADEMIC, 'accountant'] },
+  { name: "Assignments", path: "/assignments", keywords: ["homework", "task", "submission", "assignment"], roles: ACADEMIC },
+  { name: "Exams", path: "/exams", keywords: ["exam", "test", "quiz", "assessment", "result"], roles: ACADEMIC },
+  { name: "Fee Management", path: "/fees", keywords: ["fee", "payment", "dues", "tuition", "money"], roles: [...ADMIN, 'student', 'parent', 'accountant'] },
   { name: "Settings", path: "/settings", keywords: ["settings", "profile", "password", "account", "preference"] },
 ];
 
@@ -80,11 +85,14 @@ export function Header() {
     }
     
     try {
-      const res = await getNotices({ limit: '5', page: '1' });
+      // There is no read/unread for notices, so the badge shows how many were posted in the last 7 days
+      const res = await getNotices({ limit: '20', page: '1' });
       if (res.success && res.data) {
         const data = res.data as { notices: Notice[]; pagination: { total: number } };
-        setNotices(data.notices || []);
-        setNoticeCount(data.pagination?.total || 0);
+        const list = data.notices || [];
+        const since = Date.now() - BADGE_WINDOW_MS;
+        setNotices(list.slice(0, 5));
+        setNoticeCount(list.filter(n => n.created_at && new Date(n.created_at).getTime() >= since).length);
       }
     } catch {
       // Silently fail — notifications are non-critical
@@ -111,7 +119,7 @@ export function Header() {
 
   // Filter results for search
   const searchResults = searchQuery.trim().length > 0
-    ? searchablePages.filter(page => !isRole('accountant') || ACCOUNTANT_PAGES.has(page.path)).filter(page => {
+    ? searchablePages.filter(page => !page.roles || isRole(...page.roles)).filter(page => {
       const q = searchQuery.toLowerCase();
       return (
         page.name.toLowerCase().includes(q) ||
@@ -253,7 +261,7 @@ export function Header() {
               <span>Notifications</span>
               {noticeCount > 0 && (
                 <Badge variant="secondary" className="text-xs font-normal">
-                  {noticeCount} total
+                  {noticeCount} this week
                 </Badge>
               )}
             </DropdownMenuLabel>

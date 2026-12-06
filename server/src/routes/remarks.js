@@ -32,16 +32,18 @@ router.get('/', asyncHandler(async (req, res) => {
     if (tr.rows[0]) { params.push(tr.rows[0].id); sql += ` AND tr.teacher_id = $${params.length}`; }
   }
 
-  // scope for students
+  // scope for students (fail closed: no student profile → no remarks)
   if (req.user.role === 'student') {
-    const sr = await query('SELECT id FROM students WHERE user_id=$1', [req.user.id]);
-    if (sr.rows[0]) { params.push(sr.rows[0].id); sql += ` AND tr.student_id = $${params.length}`; }
+    const sr = await query('SELECT id FROM students WHERE user_id=$1 AND institute_id=$2', [req.user.id, instId]);
+    if (!sr.rows[0]) return res.json({ success: true, data: { remarks: [] } });
+    params.push(sr.rows[0].id); sql += ` AND tr.student_id = $${params.length}`;
   }
 
-  // scope for parents
+  // scope for parents — their children only, and only remarks the teacher marked visible to parents
   if (req.user.role === 'parent') {
     params.push(req.user.id);
     sql += ` AND tr.student_id IN (SELECT id FROM students WHERE parent_id = $${params.length})`;
+    sql += ` AND COALESCE(tr.is_visible_to_parent, true)`;
   }
 
   sql += ` ORDER BY tr.created_at DESC LIMIT $${params.length + 1} OFFSET $${params.length + 2}`;

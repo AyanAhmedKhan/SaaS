@@ -42,13 +42,13 @@ export default function StaffLogin({ onBack }: StaffLoginProps) {
     try {
       const success = await login(email, password);
       if (success) {
-        toast.success('Welcome back!', { description: `Logged in as ${selectedRole.replace(/_/g, ' ')}` });
+        toast.success('Welcome back!');
         navigate('/dashboard');
       } else {
         toast.error('Login failed', { description: 'Invalid email or password' });
       }
-    } catch {
-      toast.error('An error occurred');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'An error occurred');
     } finally {
       setIsLoading(false);
     }

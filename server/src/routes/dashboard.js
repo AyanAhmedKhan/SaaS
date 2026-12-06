@@ -17,23 +17,22 @@ router.get('/stats', authorize('super_admin', 'institute_admin'), asyncHandler(a
     query("SELECT COUNT(*) AS c FROM students WHERE institute_id=$1 AND status='active'", [instId]),
     query("SELECT COUNT(*) AS c FROM teachers WHERE institute_id=$1 AND status='active'", [instId]),
     query("SELECT COUNT(*) AS c FROM users WHERE institute_id=$1 AND role='parent' AND is_active=true", [instId]),
-    query(`SELECT ROUND(COUNT(*) FILTER (WHERE status='present')::NUMERIC*100/NULLIF(COUNT(*),0),1) AS avg
+    // Late counts as attended (one rule everywhere)
+    query(`SELECT ROUND(COUNT(*) FILTER (WHERE status IN ('present','late'))::NUMERIC*100/NULLIF(COUNT(*),0),1) AS avg
            FROM attendance_records WHERE institute_id=$1`, [instId]),
-    // Pending = what every active student still owes on each fee that applies to them
-    query(`SELECT COALESCE(SUM(GREATEST(fs.amount - COALESCE(paid.total_paid,0), 0)),0) AS pending
-           FROM students s
-           JOIN fee_structures fs ON (fs.class_id = s.class_id OR fs.class_id IS NULL) AND fs.institute_id=$1 AND COALESCE(fs.is_active, true)
-           LEFT JOIN (SELECT student_id, fee_structure_id, SUM(paid_amount) AS total_paid FROM fee_payments
-                      WHERE institute_id=$1 AND status IN ('paid','partial') GROUP BY student_id, fee_structure_id) paid
-             ON paid.student_id=s.id AND paid.fee_structure_id=fs.id
-           WHERE s.institute_id=$1 AND s.status='active'`, [instId]),
-    query("SELECT COUNT(*) AS c FROM notices WHERE institute_id=$1 AND created_at >= CURRENT_DATE", [instId]),
+    // Pending = what every active student owes so far on each fee that applies to them
+    // (recurring fees count the periods started; current academic year only). Shared SQL lives in fees.js.
+    (async () => {
+      const { feeDuesSql, money } = await import('./fees.js');
+      return query(`SELECT ${money('COALESCE(SUM(d.pending_amount), 0)')} AS pending FROM (${feeDuesSql({ inst: '$1' })}) d`, [instId]);
+    })(),
+    query("SELECT COUNT(*) AS c FROM notices WHERE institute_id=$1 AND (created_at AT TIME ZONE 'Asia/Kolkata')::date >= (NOW() AT TIME ZONE 'Asia/Kolkata')::date", [instId]),
   ]);
 
   // Monthly attendance trend
   const monthlyAtt = await query(
     `SELECT EXTRACT(MONTH FROM date::date)::int AS m,
-       ROUND(COUNT(*) FILTER (WHERE status='present')::NUMERIC*100/NULLIF(COUNT(*),0),0) AS att
+       ROUND(COUNT(*) FILTER (WHERE status IN ('present','late'))::NUMERIC*100/NULLIF(COUNT(*),0),0) AS att
      FROM attendance_records WHERE institute_id=$1
      GROUP BY EXTRACT(MONTH FROM date::date) ORDER BY m`,
     [instId]
@@ -46,7 +45,7 @@ router.get('/stats', authorize('super_admin', 'institute_admin'), asyncHandler(a
      FROM exam_results er
      JOIN exams e ON er.exam_id=e.id
      JOIN subjects sub ON e.subject_id=sub.id
-     WHERE er.institute_id=$1
+     WHERE er.institute_id=$1 AND NOT COALESCE(er.is_absent, false) AND er.marks_obtained IS NOT NULL
      GROUP BY sub.name ORDER BY sub.name`,
     [instId]
   );
@@ -61,7 +60,7 @@ router.get('/stats', authorize('super_admin', 'institute_admin'), asyncHandler(a
 
   // Recent notices
   const recentNotices = await query(
-    'SELECT * FROM notices WHERE institute_id=$1 ORDER BY created_at DESC LIMIT 4', [instId]
+    'SELECT * FROM notices WHERE institute_id=$1 AND COALESCE(is_published, true) AND (expires_at IS NULL OR expires_at > NOW()) ORDER BY created_at DESC LIMIT 4', [instId]
   );
 
   // Class overview
@@ -104,36 +103,50 @@ router.get('/teacher', authorize('faculty', 'super_admin'), asyncHandler(async (
   if (!teacherRes.rows[0]) throw new AppError('Teacher profile not found', 404);
   const tid = teacherRes.rows[0].id;
 
-  const [assignedClasses, todayAttendance, upcomingAssignments, recentNotices] = await Promise.all([
+  // Published (not draft/closed) assignments due from today (IST) in this teacher's classes/subjects
+  const activeAssignmentsWhere = `a.institute_id=$2 AND COALESCE(a.status, 'published') = 'published'
+       AND a.due_date >= (NOW() AT TIME ZONE 'Asia/Kolkata')::date
+       AND (a.teacher_id=$1 OR EXISTS (
+         SELECT 1 FROM teacher_assignments ta
+         WHERE ta.teacher_id=$1 AND ta.class_id=a.class_id AND (a.subject_id=ta.subject_id OR a.subject_id IS NULL)))`;
+
+  const [assignedClasses, todayAttendance, upcomingAssignments, activeAssignmentCount, recentNotices] = await Promise.all([
+    // One row per class + subject the teacher is assigned to
     query(
-      `SELECT ta.class_id, c.name AS class_name, c.section, sub.name AS subject_name,
+      `SELECT ta.class_id, ta.subject_id, c.name AS class_name, c.section, sub.name AS subject_name,
+         (BOOL_OR(COALESCE(ta.is_class_teacher, false)) OR COALESCE(c.class_teacher_id = $1, false)) AS is_class_teacher,
          COUNT(DISTINCT s.id) AS student_count
        FROM teacher_assignments ta
        JOIN classes c ON ta.class_id=c.id
        LEFT JOIN subjects sub ON ta.subject_id=sub.id
        LEFT JOIN students s ON s.class_id=c.id AND s.status='active'
        WHERE ta.teacher_id=$1 AND ta.institute_id=$2
-       GROUP BY ta.class_id, c.name, c.section, sub.name`,
+       GROUP BY ta.class_id, ta.subject_id, c.name, c.section, sub.name, c.class_teacher_id
+       ORDER BY c.name, c.section, sub.name`,
       [tid, instId]
     ),
+    // Today's (IST) attendance per class + subject, whoever marked it, so each row matches its own register
     query(
-      `SELECT ar.class_id, c.name AS class_name,
-         COUNT(*) FILTER (WHERE ar.status='present') AS present,
+      `SELECT ar.class_id, ar.subject_id, c.name AS class_name,
+         COUNT(*) FILTER (WHERE ar.status IN ('present','late')) AS present,
          COUNT(*) FILTER (WHERE ar.status='absent') AS absent,
          COUNT(*) AS total
        FROM attendance_records ar JOIN classes c ON ar.class_id=c.id
-       WHERE ar.marked_by=$1 AND ar.date=CURRENT_DATE AND ar.institute_id=$2
-       GROUP BY ar.class_id, c.name`,
-      [req.user.id, instId]
-    ),
-    query(
-      `SELECT a.* FROM assignments a
-       JOIN teacher_assignments ta ON a.class_id=ta.class_id AND (a.subject_id=ta.subject_id OR a.subject_id IS NULL)
-       WHERE ta.teacher_id=$1 AND a.due_date >= CURRENT_DATE AND a.institute_id=$2
-       ORDER BY a.due_date LIMIT 5`,
+       WHERE ar.date=(NOW() AT TIME ZONE 'Asia/Kolkata')::date AND ar.institute_id=$2
+         AND ar.class_id IN (SELECT class_id FROM teacher_assignments WHERE teacher_id=$1)
+       GROUP BY ar.class_id, ar.subject_id, c.name`,
       [tid, instId]
     ),
-    query('SELECT * FROM notices WHERE institute_id=$1 ORDER BY created_at DESC LIMIT 4', [instId]),
+    query(
+      `SELECT a.*, c.name AS class_name, c.section, sub.name AS subject_name FROM assignments a
+       LEFT JOIN classes c ON a.class_id=c.id
+       LEFT JOIN subjects sub ON a.subject_id=sub.id
+       WHERE ${activeAssignmentsWhere}
+       ORDER BY a.due_date LIMIT 20`,
+      [tid, instId]
+    ),
+    query(`SELECT COUNT(*)::int AS c FROM assignments a WHERE ${activeAssignmentsWhere}`, [tid, instId]),
+    query("SELECT * FROM notices WHERE institute_id=$1 AND (target_roles IS NULL OR 'faculty' = ANY(target_roles)) AND COALESCE(is_published, true) AND (expires_at IS NULL OR expires_at > NOW()) ORDER BY created_at DESC LIMIT 4", [instId]),
   ]);
 
   res.json({
@@ -142,6 +155,7 @@ router.get('/teacher', authorize('faculty', 'super_admin'), asyncHandler(async (
       assignedClasses: assignedClasses.rows,
       todayAttendance: todayAttendance.rows,
       upcomingAssignments: upcomingAssignments.rows,
+      activeAssignmentCount: activeAssignmentCount.rows[0]?.c || 0,
       recentNotices: recentNotices.rows,
     },
   });
@@ -162,20 +176,25 @@ router.get('/student', authorize('student', 'super_admin'), asyncHandler(async (
   const student = stuRes.rows[0];
 
   const [attendance, recentExams, upcomingAssignments, remarks, notices] = await Promise.all([
+    // Counts are per class period. present = attended (present + late), percentage = attended / total
     query(
       `SELECT COUNT(*) AS total,
-         COUNT(*) FILTER (WHERE status='present') AS present,
-         ROUND(COUNT(*) FILTER (WHERE status='present')::NUMERIC/NULLIF(COUNT(*),0)*100,1) AS percentage
+         COUNT(*) FILTER (WHERE status IN ('present','late')) AS present,
+         COUNT(*) FILTER (WHERE status='late') AS late,
+         COUNT(*) FILTER (WHERE status='absent') AS absent,
+         ROUND(COUNT(*) FILTER (WHERE status IN ('present','late'))::NUMERIC/NULLIF(COUNT(*),0)*100,1) AS percentage
        FROM attendance_records WHERE student_id=$1 AND institute_id=$2`,
       [student.id, instId]
     ),
+    // Newest first; results marked absent (stored as 0) or not entered yet are left out
     query(
       `SELECT er.*, e.name AS exam_name, sub.name AS subject_name, e.total_marks, e.total_marks AS max_marks, e.exam_date
        FROM exam_results er
        JOIN exams e ON er.exam_id=e.id
        LEFT JOIN subjects sub ON e.subject_id=sub.id
        WHERE er.student_id=$1 AND er.institute_id=$2
-       ORDER BY e.exam_date DESC LIMIT 10`,
+         AND NOT COALESCE(er.is_absent, false) AND er.marks_obtained IS NOT NULL
+       ORDER BY e.exam_date DESC NULLS LAST, er.created_at DESC LIMIT 10`,
       [student.id, instId]
     ),
     query(
@@ -184,7 +203,7 @@ router.get('/student', authorize('student', 'super_admin'), asyncHandler(async (
        FROM assignments a
        LEFT JOIN subjects sub ON a.subject_id=sub.id
        LEFT JOIN assignment_submissions asub ON asub.assignment_id=a.id AND asub.student_id=$1
-       WHERE a.class_id=$2 AND a.institute_id=$3 AND a.due_date >= CURRENT_DATE - INTERVAL '7 days'
+       WHERE a.class_id=$2 AND a.institute_id=$3 AND COALESCE(a.status, 'published') <> 'draft' AND a.due_date >= (NOW() AT TIME ZONE 'Asia/Kolkata')::date - 7
        ORDER BY a.due_date LIMIT 10`,
       [student.id, student.class_id, instId]
     ),
@@ -195,7 +214,7 @@ router.get('/student', authorize('student', 'super_admin'), asyncHandler(async (
        WHERE tr.student_id=$1 AND tr.institute_id=$2 ORDER BY tr.created_at DESC LIMIT 5`,
       [student.id, instId]
     ),
-    query("SELECT * FROM notices WHERE institute_id=$1 AND (target_roles IS NULL OR 'student' = ANY(target_roles)) ORDER BY created_at DESC LIMIT 5", [instId]),
+    query("SELECT * FROM notices WHERE institute_id=$1 AND (target_roles IS NULL OR 'student' = ANY(target_roles)) AND COALESCE(is_published, true) AND (expires_at IS NULL OR expires_at > NOW()) ORDER BY created_at DESC LIMIT 5", [instId]),
   ]);
 
   res.json({
@@ -224,51 +243,59 @@ router.get('/parent', authorize('parent', 'super_admin'), asyncHandler(async (re
   const childData = [];
   for (const child of children.rows) {
     const [att, exams, remarks, assignments, fees, upcomingExams] = await Promise.all([
-      // Attendance summary
+      // Attendance summary — per class period; present = attended (present + late), pct = attended / total
       query(
-        `SELECT COUNT(*) AS total, COUNT(*) FILTER (WHERE status='present') AS present,
-           ROUND(COUNT(*) FILTER (WHERE status='present')::NUMERIC/NULLIF(COUNT(*),0)*100,1) AS pct
-         FROM attendance_records WHERE student_id=$1`, [child.id]),
-      // Recent exam results
+        `SELECT COUNT(*) AS total,
+           COUNT(*) FILTER (WHERE status IN ('present','late')) AS present,
+           COUNT(*) FILTER (WHERE status='late') AS late,
+           COUNT(*) FILTER (WHERE status='absent') AS absent,
+           ROUND(COUNT(*) FILTER (WHERE status IN ('present','late'))::NUMERIC/NULLIF(COUNT(*),0)*100,1) AS pct
+         FROM attendance_records WHERE student_id=$1 AND institute_id=$2`, [child.id, instId]),
+      // Recent exam results (newest first; absent / not-yet-entered results left out of averages)
       query(
         `SELECT er.marks_obtained, e.total_marks AS max_marks, e.name AS exam_name, sub.name AS subject_name, e.exam_date
          FROM exam_results er JOIN exams e ON er.exam_id=e.id LEFT JOIN subjects sub ON e.subject_id=sub.id
-         WHERE er.student_id=$1 ORDER BY e.exam_date DESC LIMIT 5`, [child.id]),
-      // Recent teacher remarks
+         WHERE er.student_id=$1 AND er.institute_id=$2
+           AND NOT COALESCE(er.is_absent, false) AND er.marks_obtained IS NOT NULL
+         ORDER BY e.exam_date DESC NULLS LAST, er.created_at DESC LIMIT 5`, [child.id, instId]),
+      // Recent teacher remarks the teacher marked visible to parents
       query(
-        `SELECT tr.*, u.name AS teacher_name FROM teacher_remarks tr 
-         LEFT JOIN teachers t ON tr.teacher_id=t.id 
+        `SELECT tr.*, COALESCE(u.name, t.name) AS teacher_name FROM teacher_remarks tr
+         LEFT JOIN teachers t ON tr.teacher_id=t.id
          LEFT JOIN users u ON t.user_id=u.id
-         WHERE tr.student_id=$1 ORDER BY tr.created_at DESC LIMIT 3`, [child.id]),
-      // Assignments with submission status
+         WHERE tr.student_id=$1 AND tr.institute_id=$2 AND COALESCE(tr.is_visible_to_parent, true)
+         ORDER BY tr.created_at DESC LIMIT 3`, [child.id, instId]),
+      // Assignments with submission status (latest 8 for the list; the window counts cover all of them)
       query(
         `SELECT a.id, a.title, a.due_date, sub.name AS subject_name,
            CASE WHEN asub.id IS NOT NULL THEN 'submitted' ELSE 'pending' END AS status,
-           asub.submitted_at, asub.marks_obtained, a.total_marks
+           asub.submitted_at, asub.marks_obtained, a.total_marks, a.total_marks AS max_marks,
+           COUNT(*) OVER () AS total_count,
+           COUNT(*) FILTER (WHERE asub.id IS NULL) OVER () AS pending_count
          FROM assignments a
          LEFT JOIN subjects sub ON a.subject_id=sub.id
          LEFT JOIN assignment_submissions asub ON asub.assignment_id=a.id AND asub.student_id=$1
-         WHERE a.class_id=$2 AND a.institute_id=$3 AND a.due_date >= CURRENT_DATE - INTERVAL '30 days'
+         WHERE a.class_id=$2 AND a.institute_id=$3 AND COALESCE(a.status, 'published') <> 'draft' AND a.due_date >= (NOW() AT TIME ZONE 'Asia/Kolkata')::date - 30
          ORDER BY a.due_date DESC LIMIT 8`,
         [child.id, child.class_id, instId]),
-      // Fee payment summary
-      query(
-        `SELECT
-           COUNT(*) AS total_fees,
-           COUNT(*) FILTER (WHERE COALESCE(p.paid,0) >= fs.amount) AS paid_count,
-           COALESCE(SUM(p.paid), 0) AS total_paid,
-           COALESCE(SUM(GREATEST(fs.amount - COALESCE(p.paid,0), 0)), 0) AS pending_amount
-         FROM fee_structures fs
-         LEFT JOIN (SELECT fee_structure_id, SUM(paid_amount) AS paid FROM fee_payments
-                    WHERE student_id=$1 AND status IN ('paid','partial') GROUP BY fee_structure_id) p ON p.fee_structure_id=fs.id
-         WHERE fs.institute_id=$2 AND (fs.class_id=$3 OR fs.class_id IS NULL) AND COALESCE(fs.is_active, true)`,
-        [child.id, instId, child.class_id]),
+      // Fee payment summary (same dues rules as the Fees page; shared SQL lives in fees.js)
+      (async () => {
+        const { feeDuesSql, money } = await import('./fees.js');
+        return query(
+          `SELECT
+             COUNT(*) AS total_fees,
+             COUNT(*) FILTER (WHERE d.pending_amount <= 0) AS paid_count,
+             ${money('COALESCE(SUM(d.total_paid), 0)')} AS total_paid,
+             ${money('COALESCE(SUM(d.pending_amount), 0)')} AS pending_amount
+           FROM (${feeDuesSql({ inst: '$2', studentWhere: 's.id = $1' })}) d`,
+          [child.id, instId]);
+      })(),
       // Upcoming exams
       query(
         `SELECT e.id, e.name, e.exam_date, sub.name AS subject_name, e.syllabus_topics
          FROM exams e
          LEFT JOIN subjects sub ON e.subject_id=sub.id
-         WHERE e.class_id=$1 AND e.institute_id=$2 AND e.exam_date >= CURRENT_DATE
+         WHERE e.class_id=$1 AND e.institute_id=$2 AND e.exam_date >= (NOW() AT TIME ZONE 'Asia/Kolkata')::date
          ORDER BY e.exam_date LIMIT 5`,
         [child.class_id, instId])
     ]);
@@ -279,6 +306,10 @@ router.get('/parent', authorize('parent', 'super_admin'), asyncHandler(async (re
       recentExams: exams.rows,
       recentRemarks: remarks.rows,
       assignments: assignments.rows,
+      assignmentCounts: {
+        total: Number(assignments.rows[0]?.total_count) || 0,
+        pending: Number(assignments.rows[0]?.pending_count) || 0,
+      },
       feeSummary: fees.rows[0] || { total_fees: 0, paid_count: 0, total_paid: 0, pending_amount: 0 },
       upcomingExams: upcomingExams.rows,
     });
@@ -286,13 +317,13 @@ router.get('/parent', authorize('parent', 'super_admin'), asyncHandler(async (re
 
   // Notices for parents
   const notices = await query(
-    "SELECT * FROM notices WHERE institute_id=$1 AND (target_roles IS NULL OR 'parent' = ANY(target_roles)) ORDER BY created_at DESC LIMIT 5",
+    "SELECT * FROM notices WHERE institute_id=$1 AND (target_roles IS NULL OR 'parent' = ANY(target_roles)) AND COALESCE(is_published, true) AND (expires_at IS NULL OR expires_at > NOW()) ORDER BY created_at DESC LIMIT 5",
     [instId]
   );
 
   // Upcoming school events/holidays
   const events = await query(
-    `SELECT id, institute_id, date AS holiday_date, name, description, holiday_type, created_by, created_at, updated_at FROM holidays WHERE institute_id=$1 AND date >= CURRENT_DATE ORDER BY date LIMIT 5`,
+    `SELECT id, institute_id, date AS holiday_date, name, description, holiday_type, created_by, created_at, updated_at FROM holidays WHERE institute_id=$1 AND date >= (NOW() AT TIME ZONE 'Asia/Kolkata')::date ORDER BY date LIMIT 5`,
     [instId]
   );
 

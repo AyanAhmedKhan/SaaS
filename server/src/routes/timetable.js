@@ -7,43 +7,53 @@ import { AppError, asyncHandler } from '../middleware/errorHandler.js';
 const router = Router();
 router.use(authenticate, requireInstitute);
 
+// day_of_week convention: 0 = Monday ... 6 = Sunday
+const DAY_NAMES = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+
 // GET /api/timetable — list entries with joins
 router.get('/', asyncHandler(async (req, res) => {
   const instId = req.user.role === 'super_admin' ? req.query.institute_id : req.instituteId;
   const { class_id, day, teacher_id } = req.query;
 
-  let sql = `SELECT tt.*, c.name AS class_name, c.section,
+  // A deleted (inactive) teacher is shown as no teacher: teacher_id and teacher_name come back null
+  let sql = `SELECT tt.id, tt.institute_id, tt.class_id, tt.subject_id, t.id AS teacher_id,
+             tt.day_of_week, tt.period_number, tt.start_time, tt.end_time, tt.room,
+             tt.academic_year_id, tt.created_at, tt.updated_at,
+             c.name AS class_name, c.section,
              sub.name AS subject_name, t.name AS teacher_name
              FROM timetable tt
              JOIN classes c ON tt.class_id = c.id
              LEFT JOIN subjects sub ON tt.subject_id = sub.id
-             LEFT JOIN teachers t ON tt.teacher_id = t.id
+             LEFT JOIN teachers t ON tt.teacher_id = t.id AND t.status IS DISTINCT FROM 'inactive'
              WHERE tt.institute_id = $1`;
   const params = [instId];
+  const empty = () => res.json({ success: true, data: { timetable: [] } });
 
   if (class_id) { params.push(class_id); sql += ` AND tt.class_id = $${params.length}`; }
   if (day) { params.push(day); sql += ` AND tt.day_of_week = $${params.length}`; }
   if (teacher_id) { params.push(teacher_id); sql += ` AND tt.teacher_id = $${params.length}`; }
 
-  // scope for teachers
+  // scope for teachers (no teacher record → nothing, never the whole institute)
   if (req.user.role === 'faculty') {
     const tr = await query('SELECT id FROM teachers WHERE user_id=$1 AND institute_id=$2', [req.user.id, instId]);
-    if (tr.rows[0]) { params.push(tr.rows[0].id); sql += ` AND tt.teacher_id = $${params.length}`; }
+    if (!tr.rows[0]) return empty();
+    params.push(tr.rows[0].id); sql += ` AND tt.teacher_id = $${params.length}`;
   }
 
-  // scope for students
+  // scope for students (no student record → nothing, never the whole institute)
   if (req.user.role === 'student') {
     const sr = await query('SELECT class_id FROM students WHERE user_id=$1 AND institute_id=$2', [req.user.id, instId]);
-    if (sr.rows[0]) { params.push(sr.rows[0].class_id); sql += ` AND tt.class_id = $${params.length}`; }
+    if (!sr.rows[0]?.class_id) return empty();
+    params.push(sr.rows[0].class_id); sql += ` AND tt.class_id = $${params.length}`;
   }
 
   // scope for parents
   if (req.user.role === 'parent') {
     params.push(req.user.id);
-    sql += ` AND tt.class_id IN (SELECT class_id FROM students WHERE parent_id = $${params.length})`;  
+    sql += ` AND tt.class_id IN (SELECT class_id FROM students WHERE parent_id = $${params.length})`;
   }
 
-  sql += ' ORDER BY tt.day_of_week, tt.period_number';
+  sql += ' ORDER BY tt.day_of_week, tt.period_number, c.name, c.section';
 
   const { rows } = await query(sql, params);
   res.json({ success: true, data: { timetable: rows } });
@@ -82,6 +92,37 @@ router.post('/bulk', authorize('institute_admin', 'super_admin'), asyncHandler(a
   const instId = req.user.role === 'super_admin' ? req.body.institute_id : req.instituteId;
   const { class_id, entries } = req.body;
   if (!class_id || !Array.isArray(entries)) throw new AppError('class_id and entries[] required', 400);
+
+  const cls = await query('SELECT academic_year_id FROM classes WHERE id=$1 AND institute_id=$2', [class_id, instId]);
+  if (!cls.rows[0]) throw new AppError('Class not found', 404);
+
+  // A teacher can't take two classes in the same period: refuse if any teacher in this
+  // timetable is already booked in another class of the same academic year at that day/period
+  const withTeacher = entries.filter(e => e.teacher_id);
+  if (withTeacher.length) {
+    const { rows: booked } = await query(
+      `SELECT tt.teacher_id, tt.day_of_week, tt.period_number, t.name AS teacher_name, c.name AS class_name, c.section
+       FROM timetable tt
+       JOIN classes c ON c.id = tt.class_id
+       JOIN teachers t ON t.id = tt.teacher_id AND t.status IS DISTINCT FROM 'inactive'
+       WHERE tt.institute_id = $1 AND tt.class_id <> $2 AND c.academic_year_id = $3
+         AND tt.teacher_id = ANY($4::text[])`,
+      [instId, class_id, cls.rows[0].academic_year_id, [...new Set(withTeacher.map(e => e.teacher_id))]]
+    );
+    const clashes = withTeacher
+      .map(e => booked.find(b => b.teacher_id === e.teacher_id
+        && Number(b.day_of_week) === Number(e.day_of_week)
+        && Number(b.period_number) === Number(e.period_number)))
+      .filter(Boolean);
+    if (clashes.length) {
+      const describe = (b) => `${b.teacher_name} already teaches ${b.class_name}${b.section ? ` ${b.section}` : ''} on ${DAY_NAMES[b.day_of_week] || `day ${b.day_of_week}`}, period ${b.period_number}`;
+      const extra = clashes.length - 3;
+      throw new AppError(
+        `Teacher double-booked: ${clashes.slice(0, 3).map(describe).join('; ')}${extra > 0 ? ` (and ${extra} more)` : ''}. Pick another teacher or period.`,
+        409
+      );
+    }
+  }
 
   const client = await getClient();
   try {

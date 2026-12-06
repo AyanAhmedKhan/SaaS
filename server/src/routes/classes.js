@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { query } from '../db/connection.js';
+import { query, getClient } from '../db/connection.js';
 import { authenticate, authorize, requireInstitute, logAudit } from '../middleware/auth.js';
 import { asyncHandler, AppError } from '../middleware/errorHandler.js';
 
@@ -116,12 +116,44 @@ router.delete('/:id', authorize('institute_admin', 'super_admin'), asyncHandler(
         throw new AppError('Access denied', 403);
     }
 
-    const studentCount = await query('SELECT COUNT(*) FROM students WHERE class_id = $1', [req.params.id]);
-    if (parseInt(studentCount.rows[0].count) > 0) {
-        throw new AppError('Cannot delete class with students. Move students first.', 400);
+    // Only active students block the delete; removed (inactive/graduated/transferred)
+    // students are detached from the class below.
+    const studentCount = await query("SELECT COUNT(*) FROM students WHERE class_id = $1 AND status = 'active'", [req.params.id]);
+    const activeStudents = parseInt(studentCount.rows[0].count);
+    if (activeStudents > 0) {
+        throw new AppError(`Cannot delete this class: ${activeStudents} active student${activeStudents === 1 ? ' is' : 's are'} still in it. Move them to another class first.`, 400);
     }
 
-    await query('DELETE FROM classes WHERE id = $1', [req.params.id]);
+    // History that points at the class and must not be lost (these tables don't cascade)
+    const { rows: [kept] } = await query(
+        `SELECT (SELECT COUNT(*) FROM attendance_records WHERE class_id = $1) AS attendance,
+                (SELECT COUNT(*) FROM exams WHERE class_id = $1) AS exams,
+                (SELECT COUNT(*) FROM fee_structures WHERE class_id = $1) AS fees`,
+        [req.params.id]
+    );
+    const blockers = [
+        [parseInt(kept.attendance), 'attendance record'],
+        [parseInt(kept.exams), 'exam'],
+        [parseInt(kept.fees), 'fee structure'],
+    ].filter(([n]) => n > 0).map(([n, label]) => `${n} ${label}${n === 1 ? '' : 's'}`);
+    if (blockers.length) {
+        throw new AppError(`Cannot delete this class: it still has ${blockers.join(', ')}. These are kept for history, so the class can't be removed (it is hidden once its academic year is archived).`, 409);
+    }
+
+    const client = await getClient();
+    try {
+        await client.query('BEGIN');
+        await client.query("UPDATE students SET class_id = NULL, updated_at = NOW() WHERE class_id = $1 AND status <> 'active'", [req.params.id]);
+        await client.query('UPDATE student_promotions SET from_class_id = NULL WHERE from_class_id = $1', [req.params.id]);
+        await client.query('UPDATE student_promotions SET to_class_id = NULL WHERE to_class_id = $1', [req.params.id]);
+        await client.query('DELETE FROM classes WHERE id = $1', [req.params.id]);
+        await client.query('COMMIT');
+    } catch (error) {
+        await client.query('ROLLBACK');
+        throw error;
+    } finally {
+        client.release();
+    }
     await logAudit({ instituteId: existing.rows[0].institute_id, userId: req.user.id, action: 'delete', entityType: 'class', entityId: req.params.id, req });
 
     res.json({ success: true, message: 'Class deleted' });

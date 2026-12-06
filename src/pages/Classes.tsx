@@ -216,6 +216,14 @@ export default function Classes() {
         setSelectedClass(null);
     };
 
+    const openYears = academicYears.filter(ay => !ay.is_archived);
+    const openCreateDialog = () => {
+        resetForm();
+        // Start with the current year picked
+        setFormData(prev => ({ ...prev, academic_year_id: openYears.find(ay => ay.is_current)?.id || "" }));
+        setShowCreateDialog(true);
+    };
+
     if (loading) {
         return (
             <DashboardLayout>
@@ -243,7 +251,7 @@ export default function Classes() {
                             />
                         )}
                         {canManage && (!isSuperAdmin || selectedInstituteId) && (
-                            <Button onClick={() => { resetForm(); setShowCreateDialog(true); }} className="shrink-0 rounded-xl bg-gradient-to-r from-primary to-blue-600 hover:from-primary/90 hover:to-blue-600/90 shadow-md">
+                            <Button onClick={openCreateDialog} className="shrink-0 rounded-xl bg-gradient-to-r from-primary to-blue-600 hover:from-primary/90 hover:to-blue-600/90 shadow-md">
                                 <Plus className="h-4 w-4 mr-2" />
                                 Add Class
                             </Button>
@@ -392,8 +400,9 @@ export default function Classes() {
                                     <SelectValue placeholder="Select academic year" />
                                 </SelectTrigger>
                                 <SelectContent>
-                                    {academicYears.map(ay => (
-                                        <SelectItem key={ay.id} value={ay.id}>{ay.name}</SelectItem>
+                                    {/* Archived years are hidden everywhere, so a class created in one would vanish */}
+                                    {openYears.map(ay => (
+                                        <SelectItem key={ay.id} value={ay.id}>{ay.name}{ay.is_current ? " (Current)" : ""}</SelectItem>
                                     ))}
                                 </SelectContent>
                             </Select>
@@ -476,7 +485,7 @@ export default function Classes() {
                     <AlertDialogHeader>
                         <AlertDialogTitle>Delete Class</AlertDialogTitle>
                         <AlertDialogDescription>
-                            Are you sure you want to delete "{selectedClass?.name} {selectedClass?.section}"? This action cannot be undone and may affect students and timetables.
+                            Are you sure you want to delete "{selectedClass?.name} {selectedClass?.section}"? This cannot be undone. Its timetable, syllabus and homework are removed too. A class that still has active students, attendance, exams or fees can't be deleted.
                         </AlertDialogDescription>
                     </AlertDialogHeader>
                     <AlertDialogFooter>

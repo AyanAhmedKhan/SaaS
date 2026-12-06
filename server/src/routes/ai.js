@@ -163,11 +163,11 @@ router.post('/insights', requireInstitute, authorize('institute_admin', 'super_a
     query(
       `SELECT
         COUNT(*) AS total_records,
-        COUNT(*) FILTER (WHERE status='present') AS present,
+        COUNT(*) FILTER (WHERE status IN ('present','late')) AS present,
         COUNT(*) FILTER (WHERE status='absent') AS absent,
-        ROUND(COUNT(*) FILTER (WHERE status='present')::numeric / NULLIF(COUNT(*), 0) * 100, 1) AS rate
+        ROUND(COUNT(*) FILTER (WHERE status IN ('present','late'))::numeric / NULLIF(COUNT(*), 0) * 100, 1) AS rate
        FROM attendance_records
-       WHERE institute_id=$1 AND date >= CURRENT_DATE - INTERVAL '30 days'`,
+       WHERE institute_id=$1 AND date >= (NOW() AT TIME ZONE 'Asia/Kolkata')::date - 30`,
       [instId]
     ),
     query(
@@ -182,7 +182,7 @@ router.post('/insights', requireInstitute, authorize('institute_admin', 'super_a
       `SELECT
         COUNT(*) AS total_exams,
         COUNT(*) FILTER (WHERE e.status='completed') AS completed,
-        ROUND(AVG(CASE WHEN e.total_marks > 0 THEN er.marks_obtained::numeric/e.total_marks*100 END)::numeric, 1) AS avg_score
+        ROUND(AVG(CASE WHEN e.total_marks > 0 AND NOT COALESCE(er.is_absent, false) THEN er.marks_obtained::numeric/e.total_marks::numeric*100 END)::numeric, 1) AS avg_score
        FROM exams e LEFT JOIN exam_results er ON e.id=er.exam_id
        WHERE e.institute_id=$1`,
       [instId]
@@ -190,7 +190,7 @@ router.post('/insights', requireInstitute, authorize('institute_admin', 'super_a
     query(
       `SELECT s.name, COUNT(*) FILTER (WHERE ar.status='absent') AS absences
        FROM students s JOIN attendance_records ar ON s.id=ar.student_id
-       WHERE s.institute_id=$1 AND ar.date >= CURRENT_DATE - INTERVAL '30 days'
+       WHERE s.institute_id=$1 AND ar.date >= (NOW() AT TIME ZONE 'Asia/Kolkata')::date - 30
        GROUP BY s.id, s.name
        HAVING COUNT(*) FILTER (WHERE ar.status='absent') >= 5
        ORDER BY absences DESC LIMIT 5`,
@@ -252,41 +252,53 @@ router.post('/analyze-student/:id', requireInstitute, asyncHandler(async (req, r
   const { id } = req.params;
   const instId = req.instituteId;
 
-  const [student, attendance, exams, assignments] = await Promise.all([
-    query(
-      `SELECT s.name, s.roll_number, c.name AS class_name, c.section
-       FROM students s LEFT JOIN classes c ON s.class_id=c.id
-       WHERE s.id=$1 AND s.institute_id=$2`,
-      [id, instId]
-    ),
+  const student = await query(
+    `SELECT s.name, s.roll_number, s.class_id, s.user_id, s.parent_id, c.name AS class_name, c.section
+     FROM students s LEFT JOIN classes c ON s.class_id=c.id
+     WHERE s.id=$1 AND s.institute_id=$2`,
+    [id, instId]
+  );
+  if (!student.rows[0]) throw new AppError('Student not found or not in your institute', 404);
+
+  // Ownership: a student may analyze only themselves, a parent only their own children; staff unchanged
+  const owner = student.rows[0];
+  if (req.user.role === 'student' && owner.user_id !== req.user.id) throw new AppError('Access denied', 403);
+  if (req.user.role === 'parent' && owner.parent_id !== req.user.id) throw new AppError('Access denied', 403);
+
+  const [attendance, exams, assignments] = await Promise.all([
+    // Late counts as attended (same rule as the attendance pages)
     query(
       `SELECT COUNT(*) AS total,
-        COUNT(*) FILTER (WHERE status='present') AS present,
+        COUNT(*) FILTER (WHERE status IN ('present','late')) AS present,
         COUNT(*) FILTER (WHERE status='absent') AS absent,
-        ROUND(COUNT(*) FILTER (WHERE status='present')::numeric/NULLIF(COUNT(*),0)*100,1) AS rate
-       FROM attendance_records WHERE student_id=$1 AND date >= CURRENT_DATE - INTERVAL '60 days'`,
-      [id]
+        ROUND(COUNT(*) FILTER (WHERE status IN ('present','late'))::numeric/NULLIF(COUNT(*),0)*100,1) AS rate
+       FROM attendance_records
+       WHERE student_id=$1 AND institute_id=$2 AND date >= (NOW() AT TIME ZONE 'Asia/Kolkata')::date - 60`,
+      [id, instId]
     ),
+    // Results marked absent (stored as 0) or not entered yet don't count towards averages
     query(
       `SELECT sub.name AS subject,
-        ROUND(AVG(er.marks_obtained::numeric/NULLIF(e.total_marks,0)*100),1) AS avg_pct
+        ROUND(AVG(er.marks_obtained::numeric/NULLIF(e.total_marks,0)::numeric*100),1) AS avg_pct
        FROM exam_results er
        JOIN exams e ON er.exam_id=e.id
        LEFT JOIN subjects sub ON e.subject_id=sub.id
-       WHERE er.student_id=$1
+       WHERE er.student_id=$1 AND er.institute_id=$2
+         AND NOT COALESCE(er.is_absent, false) AND er.marks_obtained IS NOT NULL
        GROUP BY sub.name ORDER BY avg_pct ASC`,
-      [id]
+      [id, instId]
     ),
+    // assignment_submissions has no status column: a row means submitted
     query(
-      `SELECT COUNT(*) AS total, COUNT(*) FILTER (WHERE status='submitted') AS submitted
-       FROM assignment_submissions WHERE student_id=$1`,
-      [id]
+      `SELECT COUNT(a.id) AS total, COUNT(asub.id) AS submitted
+       FROM assignments a
+       LEFT JOIN assignment_submissions asub ON asub.assignment_id=a.id AND asub.student_id=$1
+       WHERE a.class_id=$2 AND a.institute_id=$3 AND COALESCE(a.status, 'published') <> 'draft'`,
+      [id, owner.class_id, instId]
     ),
   ]);
 
-  if (!student.rows[0]) throw new AppError('Student not found or not in your institute', 404);
-
-  const s = student.rows[0];
+  const s = { name: owner.name, roll_number: owner.roll_number, class_name: owner.class_name, section: owner.section };
   const att = attendance.rows[0];
   const asn = assignments.rows[0];
 
@@ -298,7 +310,7 @@ router.post('/analyze-student/:id', requireInstitute, asyncHandler(async (req, r
 
 STUDENT: ${s.name} | Class: ${s.class_name || 'N/A'} ${s.section || ''}
 
-ATTENDANCE (last 60 days): ${att.rate || 0}% (${att.present} present | ${att.absent} absent of ${att.total} school days)
+ATTENDANCE (last 60 days): ${Number(att.total) > 0 ? `${att.rate}% (${att.present} attended | ${att.absent} absent of ${att.total} classes)` : 'No attendance recorded yet'}
 
 ASSIGNMENT COMPLETION: ${asn.submitted}/${asn.total || 0} submitted
 

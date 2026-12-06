@@ -224,7 +224,7 @@ export function AiChatWidget() {
             exit={{ opacity: 0, y: 16, scale: 0.96 }}
             transition={{ duration: 0.2, ease: 'easeOut' }}
             className={cn(
-              'fixed bottom-20 right-4 z-50 w-[360px] sm:w-[400px]',
+              'fixed bottom-20 right-4 z-50 w-[calc(100vw-2rem)] sm:w-[400px]',
               'flex flex-col rounded-2xl border border-border shadow-2xl',
               'bg-background overflow-hidden'
             )}

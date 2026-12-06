@@ -41,9 +41,8 @@ export default function Notices() {
   const [selectedInstitute, setSelectedInstitute] = useState<Institute | null>(null);
 
   const canCreate = isRole('super_admin', 'institute_admin', 'faculty');
-  const isStudent = isRole('student');
-  const isParent = isRole('parent');
-  const isViewOnly = isStudent || isParent;
+  // Anyone who can't create notices (student, parent, accountant) gets the read-only heading
+  const isViewOnly = !canCreate;
   // Backend: POST/PUT allow admin + faculty; DELETE is admin-only (and needs institute_id for super_admin, which deleteNotice() can't send).
   const canEditNotice = (n: Notice) => isRole('super_admin', 'institute_admin') || (isRole('faculty') && !!user && n.created_by === user.id);
   const canDelete = isRole('institute_admin');
@@ -269,7 +268,7 @@ export default function Notices() {
                           )}
                         </div>
                       </div>
-                      <p className="text-muted-foreground text-sm">{notice.content}</p>
+                      <p className="text-muted-foreground text-sm whitespace-pre-wrap break-words">{notice.content}</p>
                     </div>
                   </div>
                 </CardContent>

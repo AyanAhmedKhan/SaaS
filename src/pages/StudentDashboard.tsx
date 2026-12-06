@@ -20,7 +20,7 @@ import { SubjectPerformance } from "@/components/student/SubjectPerformance";
 import { AssignmentsPanel } from "@/components/student/AssignmentsPanel";
 import { NotificationsWidget } from "@/components/student/NotificationsWidget";
 import { TeacherFeedback } from "@/components/student/TeacherFeedback";
-import { AIInsightCard } from "@/components/dashboard/AIInsightCard";
+import { AIInsightCard, examTrend } from "@/components/dashboard/AIInsightCard";
 import { StudentAssignmentDetailsDialog } from "@/components/student/StudentAssignmentDetailsDialog";
 import { cn } from "@/lib/utils";
 import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip as RechartsTooltip, Cell } from "recharts";
@@ -38,7 +38,8 @@ interface StudentData {
   class_section?: string;
   academic_year_name?: string;
 }
-interface AttSummary { total: number; present: number; percentage: number }
+/** Counts are per class period. present = attended (present + late); late and absent are broken out. */
+interface AttSummary { total: number; present: number; late?: number; absent?: number; percentage: number }
 interface ExamRow { subject_name?: string; marks_obtained?: number; max_marks?: number; exam_name?: string }
 interface AssignmentRow { id: string; title: string; subject_name?: string; due_date: string; submission_status?: string | null }
 interface RemarkRow { id: string; teacher_name?: string; content: string; remark_type?: string; created_at?: string }
@@ -116,7 +117,7 @@ export default function StudentDashboard() {
   const { user } = useAuth();
   const navigate = useNavigate();
   const [student, setStudent] = useState<StudentData | null>(null);
-  const [attSummary, setAttSummary] = useState<AttSummary>({ total: 0, present: 0, percentage: 0 });
+  const [attSummary, setAttSummary] = useState<AttSummary>({ total: 0, present: 0, late: 0, absent: 0, percentage: 0 });
   const [recentExams, setRecentExams] = useState<ExamRow[]>([]);
   const [upcomingExams, setUpcomingExams] = useState<Exam[]>([]);
   const [assignments, setAssignments] = useState<AssignmentRow[]>([]);
@@ -127,6 +128,7 @@ export default function StudentDashboard() {
   const [recentAttRecords, setRecentAttRecords] = useState<{ date: string; status: string; subject_name?: string; class_name?: string }[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [partialError, setPartialError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
 
   const [detailsOpen, setDetailsOpen] = useState(false);
@@ -141,15 +143,31 @@ export default function StudentDashboard() {
       const jsDay = new Date().getDay();
       const schemaDay = jsDay === 0 ? 6 : jsDay - 1;
 
-      const [dashRes, ttRes, attRes, examRes, recentAttRes] = await Promise.all([
+      // allSettled: one failing widget must not blank the whole dashboard
+      const results = await Promise.allSettled([
         getStudentDashboard(),
         getTimetable({ day: String(schemaDay) }),
         getAttendanceSubjectWise(),
         getExams({ status: 'upcoming' }), // backend computes upcoming/ongoing/completed from exam_date
         getAttendance({ limit: '5' }),
       ]);
+      const [dashSettled, ttSettled, attSettled, examSettled, recentAttSettled] = results;
+      const value = <T,>(r: PromiseSettledResult<T>): T | null => (r.status === "fulfilled" ? r.value : null);
+      const dashRes = value(dashSettled);
+      const ttRes = value(ttSettled);
+      const attRes = value(attSettled);
+      const examRes = value(examSettled);
+      const recentAttRes = value(recentAttSettled);
 
-      if (dashRes.success && dashRes.data) {
+      const failed = results.filter(r => r.status === "rejected") as PromiseRejectedResult[];
+      if (failed.length === results.length) {
+        // Nothing loaded at all: show the full-page error with a retry
+        const reason = failed[0]?.reason;
+        throw reason instanceof Error ? reason : new Error("Failed to load dashboard");
+      }
+      setPartialError(failed.length > 0 ? "Some sections couldn't be loaded. Showing what's available." : null);
+
+      if (dashRes?.success && dashRes.data) {
         const d = dashRes.data as {
           student: StudentData;
           attendanceSummary: AttSummary;
@@ -159,19 +177,19 @@ export default function StudentDashboard() {
           notices: NoticeRow[];
         };
         setStudent(d.student || null);
-        setAttSummary(d.attendanceSummary || { total: 0, present: 0, percentage: 0 });
+        setAttSummary(d.attendanceSummary || { total: 0, present: 0, late: 0, absent: 0, percentage: 0 });
         setRecentExams(d.recentExams || []);
         setAssignments(d.upcomingAssignments || []);
         setRemarks(d.recentRemarks || []);
         setNotices(d.notices || []);
       }
 
-      if (examRes.success && examRes.data) {
+      if (examRes?.success && examRes.data) {
         // the backend getExams naturally filters by the student's class if called by a student
         setUpcomingExams((examRes.data as { exams: Exam[] }).exams || []);
       }
 
-      if (attRes.success && attRes.data) {
+      if (attRes?.success && attRes.data) {
         const stats = (attRes.data as { subjectWise: { subject_name: string; percentage: string; present: string; total_classes: string }[] }).subjectWise || [];
         setSubjectStats(stats.map(s => ({
           name: s.subject_name.length > 10 ? s.subject_name.substring(0, 8) + '…' : s.subject_name,
@@ -181,12 +199,12 @@ export default function StudentDashboard() {
         })));
       }
 
-      if (ttRes.success && ttRes.data) {
+      if (ttRes?.success && ttRes.data) {
         const entries = (ttRes.data as { timetable: TimetableRow[] }).timetable || [];
         setTodayClasses(entries.sort((a, b) => a.period_number - b.period_number));
       }
 
-      if (recentAttRes.success && recentAttRes.data) {
+      if (recentAttRes?.success && recentAttRes.data) {
         const recs = (recentAttRes.data as { records: { date: string; status: string; subject_name?: string; class_name?: string }[] }).records || [];
         setRecentAttRecords(recs.slice(0, 5));
       }
@@ -201,16 +219,22 @@ export default function StudentDashboard() {
   useEffect(() => { fetchData(); }, [fetchData]);
 
   /* ─── Derived stats ─── */
+  // Attendance is recorded per class period, so these are classes, not days.
+  // present = attended (present + late); absent counts only records marked 'absent'.
   const attendancePct = Number(attSummary.percentage) || 0;
-  const totalDays = Number(attSummary.total) || 0;
-  const presentDays = Number(attSummary.present) || 0;
-  const absentDays = totalDays - presentDays;
+  const totalClasses = Number(attSummary.total) || 0;
+  const attendedClasses = Number(attSummary.present) || 0;
+  const lateClasses = Number(attSummary.late) || 0;
+  const absentClasses = Number(attSummary.absent) || 0;
+  const hasAttendance = totalClasses > 0;
 
-  const avgScore = useMemo(() => {
-    if (recentExams.length === 0) return 0;
-    const total = recentExams.reduce((s, e) => s + ((e.marks_obtained ?? 0) / (e.max_marks || 100)) * 100, 0);
-    return Math.round(total / recentExams.length);
-  }, [recentExams]);
+  // recentExams arrive newest first (absent results are already excluded by the server)
+  const examPercents = useMemo(
+    () => recentExams.map(e => ((Number(e.marks_obtained) || 0) / (Number(e.max_marks) || 100)) * 100),
+    [recentExams]
+  );
+  const hasExams = examPercents.length > 0;
+  const avgScore = hasExams ? Math.round(examPercents.reduce((s, p) => s + p, 0) / examPercents.length) : 0;
 
   const pendingAssignments = assignments.filter(a => !a.submission_status || a.submission_status === "pending").length;
   const completedAssignments = assignments.length - pendingAssignments;
@@ -221,16 +245,20 @@ export default function StudentDashboard() {
     for (const e of recentExams) {
       if (!e.subject_name) continue;
       const prev = map.get(e.subject_name) || { total: 0, count: 0 };
-      map.set(e.subject_name, { total: prev.total + ((e.marks_obtained ?? 0) / (e.max_marks || 100)) * 100, count: prev.count + 1 });
+      map.set(e.subject_name, { total: prev.total + ((Number(e.marks_obtained) || 0) / (Number(e.max_marks) || 100)) * 100, count: prev.count + 1 });
     }
-    let best = { name: "—", avg: 0 };
-    let worst = { name: "—", avg: 101 };
+    let best: { name: string; avg: number } | null = null;
+    let worst: { name: string; avg: number } | null = null;
     for (const [name, { total, count }] of map) {
       const avg = total / count;
-      if (avg > best.avg) best = { name, avg };
-      if (avg < worst.avg) worst = { name, avg };
+      if (!best || avg > best.avg) best = { name, avg };
+      if (!worst || avg < worst.avg) worst = { name, avg };
     }
-    return { topSubject: best.name, weakSubject: worst.avg <= 100 ? worst.name : "—" };
+    // With a single subject there is no separate focus area
+    return {
+      topSubject: best?.name ?? null,
+      weakSubject: map.size > 1 && worst && worst.name !== best?.name ? worst.name : null,
+    };
   }, [recentExams]);
 
   /* ─── Current / next period ─── */
@@ -293,12 +321,19 @@ export default function StudentDashboard() {
     ? `${student.class_name}${student.class_section ? ` - ${student.class_section}` : ""}`
     : null;
 
-  /* color helpers */
-  const attStroke = attendancePct >= 90 ? "#10b981" : attendancePct >= 75 ? "#f59e0b" : "#ef4444";
-  const attText = attendancePct >= 90 ? "text-emerald-600" : attendancePct >= 75 ? "text-amber-500" : "text-rose-600";
-  const scoreStroke = avgScore >= 80 ? "#10b981" : avgScore >= 60 ? "#f59e0b" : "#ef4444";
-  const scoreText = avgScore >= 80 ? "text-emerald-600" : avgScore >= 60 ? "text-amber-500" : "text-rose-600";
-  const scoreSpark = recentExams.slice(-6).map(e => ((e.marks_obtained ?? 0) / (e.max_marks || 100)) * 100);
+  /* color helpers — neutral grey (not red) while there are no records yet */
+  const neutralStroke = "#94a3b8";
+  const attStroke = !hasAttendance ? neutralStroke : attendancePct >= 90 ? "#10b981" : attendancePct >= 75 ? "#f59e0b" : "#ef4444";
+  const attText = !hasAttendance ? "text-muted-foreground" : attendancePct >= 90 ? "text-emerald-600" : attendancePct >= 75 ? "text-amber-500" : "text-rose-600";
+  const scoreStroke = !hasExams ? neutralStroke : avgScore >= 80 ? "#10b981" : avgScore >= 60 ? "#f59e0b" : "#ef4444";
+  const scoreText = !hasExams ? "text-muted-foreground" : avgScore >= 80 ? "text-emerald-600" : avgScore >= 60 ? "text-amber-500" : "text-rose-600";
+  const attLabel = hasAttendance ? `${attendancePct}%` : "—";
+  const scoreLabel = hasExams ? `${avgScore}%` : "—";
+  const attTooltip = hasAttendance
+    ? `${attendedClasses} attended${lateClasses > 0 ? ` (${lateClasses} late)` : ""} / ${absentClasses} absent of ${totalClasses} classes`
+    : "No attendance records yet";
+  // Last 6 exams, oldest → newest, so the highlighted last bar really is the latest exam
+  const scoreSpark = examPercents.slice(0, 6).reverse();
 
   return (
     <DashboardLayout>
@@ -345,13 +380,13 @@ export default function StudentDashboard() {
                       <div className="relative">
                         <DonutRing value={attendancePct} size={58} sw={5.5} color={attStroke} />
                         <span className={cn("absolute inset-0 flex items-center justify-center text-[11px] font-extrabold", attText)}>
-                          {attendancePct}%
+                          {attLabel}
                         </span>
                       </div>
                       <span className="text-[10px] font-bold text-muted-foreground uppercase tracking-wide">Attend.</span>
                     </div>
                   </TooltipTrigger>
-                  <TooltipContent side="bottom">{presentDays} present / {absentDays} absent of {totalDays} days</TooltipContent>
+                  <TooltipContent side="bottom">{attTooltip}</TooltipContent>
                 </Tooltip>
 
                 {/* Score ring */}
@@ -361,13 +396,13 @@ export default function StudentDashboard() {
                       <div className="relative">
                         <DonutRing value={avgScore} size={58} sw={5.5} color={scoreStroke} />
                         <span className={cn("absolute inset-0 flex items-center justify-center text-[11px] font-extrabold", scoreText)}>
-                          {avgScore}%
+                          {scoreLabel}
                         </span>
                       </div>
                       <span className="text-[10px] font-bold text-muted-foreground uppercase tracking-wide">Score</span>
                     </div>
                   </TooltipTrigger>
-                  <TooltipContent side="bottom">Avg across {recentExams.length} exams</TooltipContent>
+                  <TooltipContent side="bottom">{hasExams ? `Avg across ${recentExams.length} exams` : "No exam results yet"}</TooltipContent>
                 </Tooltip>
 
                 <div className="flex flex-col gap-2 ml-1">
@@ -387,6 +422,15 @@ export default function StudentDashboard() {
               </div>
             </div>
           </div>
+
+          {partialError && (
+            <div className="flex items-center justify-between gap-3 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs sm:text-sm text-amber-800 dark:text-amber-300">
+              <span className="flex items-center gap-2"><AlertCircle className="h-4 w-4 shrink-0" />{partialError}</span>
+              <Button variant="ghost" size="sm" className="h-7 text-xs shrink-0" onClick={() => fetchData(true)} disabled={refreshing}>
+                <RefreshCw className={cn("h-3 w-3 mr-1", refreshing && "animate-spin")} /> Retry
+              </Button>
+            </div>
+          )}
 
           {/* ═══════════ CURRENT / NEXT CLASS & EXAMS ALERTS ═══════════ */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -478,24 +522,31 @@ export default function StudentDashboard() {
                     <CheckCircle className="h-4 w-4 sm:h-5 sm:w-5 text-emerald-600" />
                   </div>
                   <div className="relative flex items-center justify-center">
-                    <CircularProgress value={attendancePct} size={42} strokeWidth={4.5} color={getAttendanceColor(attendancePct)} />
-                    <span className={`absolute text-[10px] sm:text-[11px] font-extrabold ${getAttendanceColor(attendancePct)}`}>
-                      {attendancePct}%
+                    <CircularProgress value={attendancePct} size={42} strokeWidth={4.5} color={hasAttendance ? getAttendanceColor(attendancePct) : "text-muted-foreground"} />
+                    <span className={`absolute text-[10px] sm:text-[11px] font-extrabold ${hasAttendance ? getAttendanceColor(attendancePct) : "text-muted-foreground"}`}>
+                      {attLabel}
                     </span>
                   </div>
                 </div>
                 <p className="text-xs sm:text-sm font-bold text-foreground">Attendance</p>
                 <p className="text-[10px] sm:text-xs text-muted-foreground mt-0.5 font-medium">
-                  {presentDays}/{totalDays} days
+                  {hasAttendance ? `${attendedClasses}/${totalClasses} classes attended` : "No records yet"}
                 </p>
-                <div className="mt-2 flex gap-2">
-                  <span className="inline-flex items-center gap-0.5 text-[10px] text-emerald-600 font-semibold">
-                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 inline-block" />{presentDays}P
-                  </span>
-                  <span className="inline-flex items-center gap-0.5 text-[10px] text-rose-600 font-semibold">
-                    <span className="w-1.5 h-1.5 rounded-full bg-rose-500 inline-block" />{absentDays}A
-                  </span>
-                </div>
+                {hasAttendance && (
+                  <div className="mt-2 flex gap-2">
+                    <span className="inline-flex items-center gap-0.5 text-[10px] text-emerald-600 font-semibold">
+                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 inline-block" />{attendedClasses}P
+                    </span>
+                    {lateClasses > 0 && (
+                      <span className="inline-flex items-center gap-0.5 text-[10px] text-amber-600 font-semibold">
+                        <span className="w-1.5 h-1.5 rounded-full bg-amber-500 inline-block" />{lateClasses}L
+                      </span>
+                    )}
+                    <span className="inline-flex items-center gap-0.5 text-[10px] text-rose-600 font-semibold">
+                      <span className="w-1.5 h-1.5 rounded-full bg-rose-500 inline-block" />{absentClasses}A
+                    </span>
+                  </div>
+                )}
               </CardContent>
             </Card>
 
@@ -554,17 +605,17 @@ export default function StudentDashboard() {
                     ? <Sparkline data={scoreSpark} color={scoreStroke} />
                     : (
                       <div className="relative flex items-center justify-center">
-                        <CircularProgress value={avgScore} size={42} strokeWidth={4.5} color={getScoreColor(avgScore)} />
-                        <span className={`absolute text-[10px] sm:text-[11px] font-extrabold ${getScoreColor(avgScore)}`}>
-                          {avgScore}%
+                        <CircularProgress value={avgScore} size={42} strokeWidth={4.5} color={hasExams ? getScoreColor(avgScore) : "text-muted-foreground"} />
+                        <span className={`absolute text-[10px] sm:text-[11px] font-extrabold ${hasExams ? getScoreColor(avgScore) : "text-muted-foreground"}`}>
+                          {scoreLabel}
                         </span>
                       </div>
                     )
                   }
                 </div>
                 <p className="text-xs sm:text-sm font-bold text-foreground">Avg Score</p>
-                <p className={cn("text-sm font-extrabold mt-0.5", scoreText)}>{avgScore}%</p>
-                <p className="text-[10px] text-muted-foreground">across {recentExams.length} exams</p>
+                <p className={cn("text-sm font-extrabold mt-0.5", scoreText)}>{scoreLabel}</p>
+                <p className="text-[10px] text-muted-foreground">{hasExams ? `across ${recentExams.length} exams` : "No exam results yet"}</p>
               </CardContent>
             </Card>
 
@@ -601,10 +652,12 @@ export default function StudentDashboard() {
             data={{
               attendance: attendancePct,
               avgScore,
-              assignmentCompletion: assignmentCompletionPct,
-              recentTrend: avgScore >= 75 ? "improving" : avgScore >= 50 ? "stable" : "declining",
-              topSubject,
-              weakSubject,
+              assignmentCompletion: assignments.length > 0 ? assignmentCompletionPct : -1,
+              recentTrend: examTrend(examPercents),
+              topSubject: topSubject ?? undefined,
+              weakSubject: weakSubject ?? undefined,
+              hasAttendance,
+              hasExams,
             }}
             role="student"
           />
@@ -624,10 +677,19 @@ export default function StudentDashboard() {
                   </div>
                   <p className="text-xs font-black uppercase tracking-widest text-emerald-700/80 dark:text-emerald-400/70">Strongest</p>
                 </div>
-                <p className="text-2xl font-black text-foreground">{topSubject}</p>
-                <div className="flex items-center gap-1.5 mt-auto text-xs text-emerald-700 dark:text-emerald-400 font-semibold">
-                  <CheckCircle2 className="h-3.5 w-3.5" /> Excellent performance
-                </div>
+                {topSubject ? (
+                  <>
+                    <p className="text-2xl font-black text-foreground">{topSubject}</p>
+                    <div className="flex items-center gap-1.5 mt-auto text-xs text-emerald-700 dark:text-emerald-400 font-semibold">
+                      <CheckCircle2 className="h-3.5 w-3.5" /> Your best subject so far
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <p className="text-lg font-bold text-muted-foreground">No records yet</p>
+                    <p className="mt-auto text-xs text-muted-foreground">Shows up once exam results are in</p>
+                  </>
+                )}
               </CardContent>
             </Card>
 
@@ -644,10 +706,21 @@ export default function StudentDashboard() {
                   </div>
                   <p className="text-xs font-black uppercase tracking-widest text-amber-700/80 dark:text-amber-400/70">Focus Area</p>
                 </div>
-                <p className="text-2xl font-black text-foreground">{weakSubject}</p>
-                <div className="flex items-center gap-1.5 mt-auto text-xs text-amber-700 dark:text-amber-400 font-semibold">
-                  <HelpCircle className="h-3.5 w-3.5" /> Needs more attention
-                </div>
+                {weakSubject ? (
+                  <>
+                    <p className="text-2xl font-black text-foreground">{weakSubject}</p>
+                    <div className="flex items-center gap-1.5 mt-auto text-xs text-amber-700 dark:text-amber-400 font-semibold">
+                      <HelpCircle className="h-3.5 w-3.5" /> Needs more attention
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <p className="text-lg font-bold text-muted-foreground">{hasExams ? "Nothing yet" : "No records yet"}</p>
+                    <p className="mt-auto text-xs text-muted-foreground">
+                      {hasExams ? "Needs results in at least two subjects" : "Shows up once exam results are in"}
+                    </p>
+                  </>
+                )}
               </CardContent>
             </Card>
 
@@ -691,7 +764,7 @@ export default function StudentDashboard() {
                       );
                     })}
                   </div>
-                ) : totalDays > 0 ? (
+                ) : hasAttendance ? (
                   <div className="h-[100px] flex flex-col items-center justify-center rounded-xl bg-muted/20 border border-dashed border-border/50 gap-1.5">
                     <div className="relative">
                       <CircularProgress value={attendancePct} size={48} strokeWidth={5} color={getAttendanceColor(attendancePct)} />
@@ -699,7 +772,7 @@ export default function StudentDashboard() {
                         {attendancePct}%
                       </span>
                     </div>
-                    <span className="text-[10px] font-semibold text-muted-foreground">{presentDays} present / {absentDays} absent of {totalDays} days</span>
+                    <span className="text-[10px] font-semibold text-muted-foreground">{attTooltip}</span>
                   </div>
                 ) : (
                   <div className="h-[100px] flex flex-col items-center justify-center text-xs text-muted-foreground bg-muted/20 rounded-xl border border-dashed border-border/50">

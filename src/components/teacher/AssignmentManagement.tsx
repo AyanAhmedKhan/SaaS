@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -12,10 +12,17 @@ import {
 } from "@/components/ui/select";
 import {
   Plus, Search, Calendar, Users, FileText, Eye, Edit, Trash2,
-  RefreshCw, AlertCircle, Bookmark, Share2, Filter, Settings2, Download
+  RefreshCw, AlertCircle, Bookmark, Share2, Filter, Settings2, Download, Loader2
 } from "lucide-react";
+import { toast } from "sonner";
 import { getAssignments, getClasses, getSubjects, deleteAssignment } from "@/lib/api";
 import type { Assignment, Class, Subject } from "@/types";
+
+const PAGE_SIZE = 30;
+
+// List rows carry the ungraded-submission count; ?summary=1 adds header stats for all pages
+type AssignmentRow = Assignment & { ungraded_count?: number };
+interface AssignmentSummary { total: number; published: number; draft: number; closed: number; ungraded: number }
 import { AssignmentDialog } from "@/components/teacher/AssignmentDialog";
 import { AssignmentDetailsDialog } from "@/components/teacher/AssignmentDetailsDialog";
 import { useAuth } from "@/contexts/AuthContext";
@@ -34,11 +41,17 @@ import { Progress } from "@/components/ui/progress";
 
 export function AssignmentManagement() {
   const { user } = useAuth();
-  const [assignments, setAssignments] = useState<Assignment[]>([]);
+  const [assignments, setAssignments] = useState<AssignmentRow[]>([]);
   const [classes, setClasses] = useState<Class[]>([]);
   const [subjects, setSubjects] = useState<Subject[]>([]);
   const [loading, setLoading] = useState(true);
+  const [listLoading, setListLoading] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [page, setPage] = useState(1);
+  const [totalCount, setTotalCount] = useState(0);
+  const [summary, setSummary] = useState<AssignmentSummary | null>(null);
+  const requestRef = useRef(0);
   const [searchTerm, setSearchTerm] = useState("");
   const [statusFilter, setStatusFilter] = useState<string>("all");
   const [classFilter, setClassFilter] = useState<string>("all");
@@ -51,23 +64,10 @@ export function AssignmentManagement() {
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
 
-  useEffect(() => {
-    loadData();
-  }, []);
-
-  const loadData = async () => {
+  // Classes/subjects for the filters and the create dialog
+  const loadLookups = useCallback(async () => {
     try {
-      setLoading(true);
-      setError(null);
-      const [assignmentsRes, classesRes, subjectsRes] = await Promise.all([
-        getAssignments(),
-        getClasses(),
-        getSubjects(),
-      ]);
-
-      if (assignmentsRes.success && assignmentsRes.data) {
-        setAssignments(assignmentsRes.data.assignments || []);
-      }
+      const [classesRes, subjectsRes] = await Promise.all([getClasses(), getSubjects()]);
       if (classesRes.success && classesRes.data) {
         setClasses(classesRes.data.classes || []);
       }
@@ -75,12 +75,61 @@ export function AssignmentManagement() {
         setSubjects(subjectsRes.data.subjects || []);
       }
     } catch (error) {
-      console.error("Failed to load data:", error);
-      setError(error instanceof Error ? error.message : "Failed to load assignments");
-    } finally {
-      setLoading(false);
+      toast.error(error instanceof Error ? error.message : "Failed to load classes and subjects");
     }
+  }, []);
+
+  // Filters run on the server, a page at a time; page 1 replaces the list, later pages append
+  const loadAssignments = useCallback(async (nextPage = 1) => {
+    const reqId = ++requestRef.current;
+    const params: Record<string, string> = { page: String(nextPage), limit: String(PAGE_SIZE) };
+    if (nextPage === 1) params.summary = "1";
+    if (searchTerm.trim()) params.search = searchTerm.trim();
+    if (statusFilter !== "all") params.status = statusFilter;
+    if (classFilter !== "all") params.class_id = classFilter;
+    if (subjectFilter !== "all") params.subject_id = subjectFilter;
+
+    if (nextPage === 1) setListLoading(true); else setLoadingMore(true);
+    try {
+      const res = await getAssignments(params);
+      if (reqId !== requestRef.current) return; // a newer request superseded this one
+      if (res.success && res.data) {
+        const data = res.data as typeof res.data & { summary?: AssignmentSummary };
+        const rows: AssignmentRow[] = data.assignments || [];
+        setAssignments(prev => nextPage === 1 ? rows : [...prev, ...rows.filter(r => !prev.some(p => p.id === r.id))]);
+        setPage(nextPage);
+        setTotalCount(Number(data.pagination?.total ?? rows.length));
+        if (data.summary) setSummary(data.summary);
+      }
+      setError(null);
+    } catch (error) {
+      if (reqId !== requestRef.current) return;
+      const message = error instanceof Error ? error.message : "Failed to load assignments";
+      if (nextPage === 1) setError(message); else toast.error(message);
+    } finally {
+      if (reqId === requestRef.current) {
+        setLoading(false);
+        setListLoading(false);
+        setLoadingMore(false);
+      }
+    }
+  }, [searchTerm, statusFilter, classFilter, subjectFilter]);
+
+  useEffect(() => {
+    loadLookups();
+  }, [loadLookups]);
+
+  // Debounced so typing in search doesn't fire a request per key
+  useEffect(() => {
+    const t = setTimeout(() => loadAssignments(1), 300);
+    return () => clearTimeout(t);
+  }, [loadAssignments]);
+
+  const loadData = () => {
+    loadLookups();
+    loadAssignments(1);
   };
+  const reloadList = () => loadAssignments(1);
 
   const handleCreate = () => {
     setEditingAssignment(null);
@@ -99,13 +148,24 @@ export function AssignmentManagement() {
 
   const handleDelete = async () => {
     if (!deletingId) return;
+    const removed = assignments.find(a => a.id === deletingId);
     try {
       await deleteAssignment(deletingId);
       setAssignments(prev => prev.filter(a => a.id !== deletingId));
+      setTotalCount(c => Math.max(0, c - 1));
+      if (removed) {
+        setSummary(s => s ? {
+          ...s,
+          total: Math.max(0, s.total - 1),
+          [removed.status]: Math.max(0, s[removed.status] - 1),
+          ungraded: Math.max(0, s.ungraded - Number(removed.ungraded_count || 0)),
+        } : s);
+      }
       setDeleteDialogOpen(false);
       setDeletingId(null);
+      toast.success("Assignment deleted");
     } catch (error) {
-      console.error("Failed to delete assignment:", error);
+      toast.error(error instanceof Error ? error.message : "Failed to delete assignment");
     }
   };
 
@@ -113,14 +173,6 @@ export function AssignmentManagement() {
     setDeletingId(id);
     setDeleteDialogOpen(true);
   };
-
-  const filteredAssignments = assignments.filter(assignment => {
-    const matchesSearch = assignment.title.toLowerCase().includes(searchTerm.toLowerCase());
-    const matchesStatus = statusFilter === "all" || assignment.status === statusFilter;
-    const matchesClass = classFilter === "all" || assignment.class_id === classFilter;
-    const matchesSubject = subjectFilter === "all" || assignment.subject_id === subjectFilter;
-    return matchesSearch && matchesStatus && matchesClass && matchesSubject;
-  });
 
   const getStatusBadgeDefaults = (status: string) => {
     switch (status) {
@@ -165,11 +217,12 @@ export function AssignmentManagement() {
     );
   }
 
-  // Summary stats
-  const total = assignments.length;
-  const active = assignments.filter(a => a.status === 'published').length;
-  const drafts = assignments.filter(a => a.status === 'draft').length;
-  const closed = assignments.filter(a => a.status === 'closed').length;
+  // Summary stats: from the server across all pages (status filter not applied), else the loaded rows
+  const total = summary?.total ?? totalCount;
+  const active = summary?.published ?? assignments.filter(a => a.status === 'published').length;
+  const drafts = summary?.draft ?? assignments.filter(a => a.status === 'draft').length;
+  const needsGrading = summary?.ungraded ?? assignments.reduce((acc, a) => acc + Number(a.ungraded_count || 0), 0);
+  const hasMore = assignments.length < totalCount;
 
   return (
     <div className="space-y-6 sm:space-y-8 pb-12">
@@ -212,7 +265,7 @@ export function AssignmentManagement() {
           <div className="flex flex-col">
             <span className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">Needs Grading</span>
             <span className="text-2xl font-black text-amber-600 dark:text-amber-400">
-              {assignments.reduce((acc, curr) => acc + ((curr.submission_count || 0)), 0)}
+              {needsGrading}
             </span>
           </div>
           <div className="flex flex-col">
@@ -227,7 +280,7 @@ export function AssignmentManagement() {
         <div className="relative flex-1 w-full lg:max-w-md group">
           <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground group-focus-within:text-primary transition-colors" />
           <Input
-            placeholder="Search titles, descriptions..."
+            placeholder="Search titles or subjects..."
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
             className="pl-10 h-10 w-full bg-background/50 border-border/50 focus-visible:ring-primary/20 transition-all rounded-lg shadow-inner"
@@ -276,7 +329,11 @@ export function AssignmentManagement() {
       </div>
 
       {/* ASSIGNMENT LIST - MODERNIzED */}
-      {filteredAssignments.length === 0 ? (
+      {assignments.length === 0 && listLoading ? (
+        <div className="flex justify-center py-24">
+          <Loader2 className="h-8 w-8 animate-spin text-primary" />
+        </div>
+      ) : assignments.length === 0 ? (
         <div className="text-center py-24 px-4 border border-dashed border-border/60 rounded-2xl bg-background/30">
           <div className="w-20 h-20 rounded-2xl bg-muted/50 flex items-center justify-center mx-auto mb-6">
             <FileText className="h-10 w-10 text-muted-foreground/40" />
@@ -290,8 +347,8 @@ export function AssignmentManagement() {
           </Button>
         </div>
       ) : (
-        <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-          {filteredAssignments.map((assignment, idx) => {
+        <div className={cn("grid gap-4 md:grid-cols-2 xl:grid-cols-3 transition-opacity", listLoading && "opacity-60 pointer-events-none")}>
+          {assignments.map((assignment, idx) => {
             const daysInfo = getDaysRemaining(assignment.due_date);
             const submissionRate = assignment.total_students
               ? Math.round(((assignment.submission_count || 0) / assignment.total_students) * 100)
@@ -301,7 +358,7 @@ export function AssignmentManagement() {
               <Card
                 key={assignment.id}
                 className="group hover:shadow-xl transition-all duration-300 animate-slide-in-up border-border/40 hover:border-primary/30 overflow-hidden bg-card/60 backdrop-blur flex flex-col"
-                style={{ animationDelay: `${idx * 50}ms` }}
+                style={{ animationDelay: `${Math.min(idx % PAGE_SIZE, 12) * 50}ms` }}
               >
                 {/* Top decorative bar mapping to status */}
                 <div className={cn(
@@ -327,7 +384,7 @@ export function AssignmentManagement() {
                     </div>
 
                     {/* Action Dropdown / Icons */}
-                    <div className="flex items-center gap-1 shrink-0 bg-muted/50 p-1 rounded-lg border border-border/50 sm:opacity-0 sm:group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
+                    <div className="flex items-center gap-1 shrink-0 bg-muted/50 p-1 rounded-lg border border-border/50 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
                       <Button variant="ghost" size="icon" className="h-7 w-7 rounded-md" onClick={() => handleView(assignment)}>
                         <Eye className="h-3.5 w-3.5 text-muted-foreground" />
                       </Button>
@@ -390,20 +447,29 @@ export function AssignmentManagement() {
         </div>
       )}
 
+      {hasMore && (
+        <div className="flex flex-col items-center gap-2">
+          <p className="text-xs text-muted-foreground">Showing {assignments.length} of {totalCount}</p>
+          <Button variant="outline" onClick={() => loadAssignments(page + 1)} disabled={loadingMore || listLoading}>
+            {loadingMore && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}
+            Load more
+          </Button>
+        </div>
+      )}
+
       <AssignmentDialog
         open={dialogOpen}
         onOpenChange={setDialogOpen}
         assignment={editingAssignment}
         classes={classes}
-        subjects={subjects}
-        onSuccess={loadData}
+        onSuccess={reloadList}
       />
 
       <AssignmentDetailsDialog
         open={detailsOpen}
         onOpenChange={setDetailsOpen}
         assignmentId={selectedAssignment?.id || null}
-        onSuccess={loadData}
+        onSuccess={reloadList}
       />
 
       <AlertDialog open={deleteDialogOpen} onOpenChange={setDeleteDialogOpen}>

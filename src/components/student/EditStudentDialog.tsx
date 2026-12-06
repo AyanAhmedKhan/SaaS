@@ -187,14 +187,15 @@ export function EditStudentDialog({
 
             if (form.class_id) payload.class_id = form.class_id;
             if (form.gender) payload.gender = form.gender.toLowerCase();
-            if (form.date_of_birth) payload.date_of_birth = form.date_of_birth;
-            if (form.phone) payload.phone = form.phone.trim();
-            if (form.address) payload.address = form.address.trim();
             if (form.blood_group) payload.blood_group = form.blood_group;
-            if (form.admission_date) payload.admission_date = form.admission_date;
-            if (form.parent_name) payload.parent_name = form.parent_name.trim();
-            if (form.parent_email) payload.parent_email = form.parent_email.trim();
-            if (form.parent_phone) payload.parent_phone = form.parent_phone.trim();
+            // Optional fields are always sent: an emptied field ("") is cleared on the server
+            payload.date_of_birth = form.date_of_birth;
+            payload.admission_date = form.admission_date;
+            payload.phone = form.phone.trim();
+            payload.address = form.address.trim();
+            payload.parent_name = form.parent_name.trim();
+            payload.parent_email = form.parent_email.trim();
+            payload.parent_phone = form.parent_phone.trim();
 
             const res = await updateStudent(student.id, payload as any);
             if (res.success) {

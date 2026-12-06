@@ -7,7 +7,8 @@ import { AppError, asyncHandler } from '../middleware/errorHandler.js';
 const router = Router();
 router.use(authenticate, requireInstitute);
 
-// Limit reads to the caller's own class(es) for students and parents
+// Limit reads to the caller's own class(es) for students and parents,
+// and to the classes a teacher teaches (assignments, class teacher, timetable) for faculty
 function scopeToOwnClasses(req, params) {
   if (req.user.role === 'student') {
     params.push(req.user.id);
@@ -16,6 +17,15 @@ function scopeToOwnClasses(req, params) {
   if (req.user.role === 'parent') {
     params.push(req.user.id);
     return ` AND sy.class_id IN (SELECT class_id FROM students WHERE parent_id = $${params.length})`;
+  }
+  if (req.user.role === 'faculty') {
+    params.push(req.user.id);
+    const p = `$${params.length}`;
+    return ` AND sy.class_id IN (
+      SELECT ta.class_id FROM teacher_assignments ta JOIN teachers t ON t.id = ta.teacher_id WHERE t.user_id = ${p}
+      UNION SELECT cs.class_id FROM class_subjects cs JOIN teachers t ON t.id = cs.teacher_id WHERE t.user_id = ${p}
+      UNION SELECT c.id FROM classes c JOIN teachers t ON t.id = c.class_teacher_id WHERE t.user_id = ${p}
+      UNION SELECT tt.class_id FROM timetable tt JOIN teachers t ON t.id = tt.teacher_id WHERE t.user_id = ${p})`;
   }
   return '';
 }
