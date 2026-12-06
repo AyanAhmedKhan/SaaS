@@ -17,11 +17,22 @@ import {
 } from "@/components/ui/dialog";
 import { Badge } from "@/components/ui/badge";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import { getAttendance } from "@/lib/api";
+import { getAttendance, getAttendanceSummary } from "@/lib/api";
 import type { Student } from "@/types";
 
+// One row of GET /attendance/summary (Postgres counts arrive as strings)
+interface SummaryRow {
+    total_days: string | number;
+    present_days: string | number;
+    absent_days: string | number;
+    late_days: string | number;
+    excused_days: string | number;
+    attendance_percentage: string | number | null;
+}
+
 interface StudentAttendanceDialogProps {
-    student: Student;
+    // The list API returns the class's section as class_section
+    student: Student & { class_section?: string };
     open: boolean;
     onOpenChange: (open: boolean) => void;
 }
@@ -49,6 +60,8 @@ export function StudentAttendanceDialog({
     onOpenChange,
 }: StudentAttendanceDialogProps) {
     const [records, setRecords] = useState<AttendanceRecord[]>([]);
+    const [totalRecords, setTotalRecords] = useState(0);
+    const [serverSummary, setServerSummary] = useState<SummaryRow | null>(null);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
 
@@ -56,13 +69,20 @@ export function StudentAttendanceDialog({
         if (open && student) {
             setLoading(true);
             setError(null);
-            getAttendance({ student_id: student.id, limit: "200" })
-                .then((res) => {
+            setServerSummary(null);
+            Promise.all([
+                getAttendance({ student_id: student.id, limit: "1000" }),
+                // Totals over the student's whole history (the list above may be cut off).
+                // It covers active students only; for others the fetched records are counted.
+                getAttendanceSummary({ student_id: student.id }).catch(() => null),
+            ])
+                .then(([res, sumRes]) => {
                     if (res.success && res.data) {
-                        setRecords(
-                            (res.data as { records: AttendanceRecord[] }).records || []
-                        );
+                        setRecords((res.data.records || []) as unknown as AttendanceRecord[]);
+                        setTotalRecords(res.data.pagination?.total ?? res.data.records?.length ?? 0);
                     }
+                    const rows = sumRes?.success ? (sumRes.data?.summary as SummaryRow[] | undefined) : undefined;
+                    setServerSummary(rows?.[0] ?? null);
                 })
                 .catch((err) => {
                     setError(err?.message || "Failed to load attendance");
@@ -71,21 +91,28 @@ export function StudentAttendanceDialog({
         }
     }, [open, student]);
 
-    const summary: AttendanceSummary = records.reduce(
-        (acc, r) => {
-            acc.total++;
-            if (r.status === "present") acc.present++;
-            else if (r.status === "absent") acc.absent++;
-            else if (r.status === "late") acc.late++;
-            else if (r.status === "excused") acc.excused++;
-            return acc;
-        },
-        { total: 0, present: 0, absent: 0, late: 0, excused: 0, percentage: 0 }
-    );
-    summary.percentage =
-        summary.total > 0
-            ? Math.round((summary.present / summary.total) * 100)
-            : 0;
+    // Same rule as the rest of the portal: late counts as attended
+    const summary: AttendanceSummary = serverSummary
+        ? {
+            total: Number(serverSummary.total_days) || 0,
+            present: Number(serverSummary.present_days) || 0,
+            absent: Number(serverSummary.absent_days) || 0,
+            late: Number(serverSummary.late_days) || 0,
+            excused: Number(serverSummary.excused_days) || 0,
+            percentage: Math.round(Number(serverSummary.attendance_percentage) || 0),
+        }
+        : records.reduce(
+            (acc, r) => {
+                acc.total++;
+                if (r.status === "present") acc.present++;
+                else if (r.status === "absent") acc.absent++;
+                else if (r.status === "late") acc.late++;
+                else if (r.status === "excused") acc.excused++;
+                acc.percentage = Math.round(((acc.present + acc.late) / acc.total) * 100);
+                return acc;
+            },
+            { total: 0, present: 0, absent: 0, late: 0, excused: 0, percentage: 0 }
+        );
 
     const getStatusIcon = (status: string) => {
         switch (status) {
@@ -131,7 +158,7 @@ export function StudentAttendanceDialog({
                         <DialogDescription className="text-white/80 text-sm">
                             Roll: {student.roll_number}
                             {student.class_name
-                                ? ` • ${student.class_name}${student.section ? ` - ${student.section}` : ""}`
+                                ? ` • ${student.class_name}${student.class_section ? ` - ${student.class_section}` : ""}`
                                 : ""}
                         </DialogDescription>
                     </DialogHeader>
@@ -183,7 +210,7 @@ export function StudentAttendanceDialog({
                         <div>
                             <h4 className="text-sm font-semibold mb-2 flex items-center gap-2">
                                 <BarChart3 className="h-4 w-4 text-primary" />
-                                Recent Records ({records.length})
+                                Recent Records ({records.length < totalRecords ? `latest ${records.length} of ${totalRecords}` : records.length})
                             </h4>
                             {records.length === 0 ? (
                                 <div className="text-center py-8">

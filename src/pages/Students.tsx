@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { Search, MoreVertical, Mail, Loader2, AlertCircle, GraduationCap, Building2 } from "lucide-react";
 import { DashboardLayout } from "@/components/layout/DashboardLayout";
 import { Button } from "@/components/ui/button";
@@ -38,12 +38,22 @@ import { StudentAttendanceDialog } from "@/components/student/StudentAttendanceD
 import { StudentReportsDialog } from "@/components/student/StudentReportsDialog";
 import { LinkParentDialog } from "@/components/student/LinkParentDialog";
 
+const PAGE_SIZE = 60; // students per "Load more"
+const MAX_LIMIT = 1000; // most the API returns in one request
+
+// The list API also returns the class's section as class_section
+type StudentRow = Student & { class_section?: string };
+
 export default function Students() {
   const { isRole } = useAuth();
   const [searchQuery, setSearchQuery] = useState("");
   const [classFilter, setClassFilter] = useState("all");
   const [statusFilter, setStatusFilter] = useState("all");
-  const [students, setStudents] = useState<Student[]>([]);
+  const [students, setStudents] = useState<StudentRow[]>([]);
+  const [total, setTotal] = useState(0);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const pagesLoaded = useRef(1); // pages of PAGE_SIZE currently shown
+  const requestSeq = useRef(0); // ignore answers that arrive after the filters changed
   const [classes, setClasses] = useState<ClassType[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -66,8 +76,13 @@ export default function Students() {
     if (hasLogin && !window.confirm(`Set a new password for ${who}? The current password will stop working.`)) return;
     try {
       const res = await createStudentLogin(student.id, target);
-      if (res.success && res.data?.credentials) {
-        setCredentials(res.data.credentials);
+      const creds = res.success ? res.data?.credentials : null;
+      if (creds && !creds.password) {
+        // Parent already had a login through a brother/sister: only linked, password unchanged
+        toast({ title: "Linked to the parent's existing login", description: `${creds.login_id} already has a parent login. Their password was not changed. Use Login & Password again to set a new one.` });
+        fetchData();
+      } else if (creds) {
+        setCredentials(creds);
         if (!hasLogin) fetchData();
       }
     } catch (err) {
@@ -88,6 +103,8 @@ export default function Students() {
   const [selectedInstitute, setSelectedInstitute] = useState<Institute | null>(null);
 
   const canCreate = isRole('super_admin', 'institute_admin', 'faculty');
+  // Bulk import and bulk promote/graduate/transfer are admin-only on the server
+  const canBulk = isRole('super_admin', 'institute_admin');
   const isAccountant = isRole('accountant');
 
   const handleInstituteSelect = (instituteId: string | null, institute: Institute | null) => {
@@ -100,47 +117,81 @@ export default function Students() {
     }
   };
 
-  const fetchData = useCallback(async () => {
+  const listParams = useCallback(() => {
+    const params: Record<string, string> = { status: statusFilter }; // "all" = every status; the API defaults to active only
+    if (searchQuery) params.search = searchQuery;
+    if (classFilter !== "all") params.class_id = classFilter;
+    if (isSuperAdmin && selectedInstituteId) params.institute_id = selectedInstituteId;
+    return params;
+  }, [searchQuery, classFilter, statusFilter, isSuperAdmin, selectedInstituteId]);
+
+  // A refresh (after an edit, import, ...) keeps the pages already shown;
+  // a filter change ({ reset: true }) starts again at the first page.
+  const fetchData = useCallback(async (opts?: { reset?: boolean }) => {
+    const seq = ++requestSeq.current;
     // For super admins, don't fetch if no institute is selected
     if (isSuperAdmin && !selectedInstituteId) {
       setLoading(false);
       setStudents([]);
+      setTotal(0);
       setClasses([]);
       return;
     }
+    if (opts?.reset === true) pagesLoaded.current = 1;
+    const pages = Math.max(1, Math.min(pagesLoaded.current, Math.floor(MAX_LIMIT / PAGE_SIZE)));
 
     try {
       setLoading(true);
       setError(null);
-      const params: Record<string, string> = {};
-      if (searchQuery) params.search = searchQuery;
-      if (classFilter !== "all") params.class_id = classFilter;
-      if (statusFilter !== "all") params.status = statusFilter;
-      if (isSuperAdmin && selectedInstituteId) params.institute_id = selectedInstituteId;
-
       const [studentRes, classRes] = await Promise.all([
-        getStudents(params),
+        getStudents({ ...listParams(), page: "1", limit: String(pages * PAGE_SIZE) }),
         getClasses(isSuperAdmin && selectedInstituteId ? { institute_id: selectedInstituteId } : undefined),
       ]);
+      if (seq !== requestSeq.current) return;
 
       if (studentRes.success && studentRes.data) {
-        setStudents((studentRes.data as { students: Student[] }).students || []);
+        const list: StudentRow[] = studentRes.data.students || [];
+        setStudents(list);
+        setTotal(studentRes.data.pagination?.total ?? list.length);
+        pagesLoaded.current = pages;
       }
       if (classRes.success && classRes.data) {
         setClasses((classRes.data as { classes: ClassType[] }).classes || []);
       }
     } catch (err) {
+      if (seq !== requestSeq.current) return;
       const message = err instanceof Error ? err.message : 'Failed to load students';
       setError(message);
     } finally {
-      setLoading(false);
+      if (seq === requestSeq.current) setLoading(false);
     }
-  }, [searchQuery, classFilter, statusFilter, isSuperAdmin, selectedInstituteId]);
+  }, [listParams, isSuperAdmin, selectedInstituteId]);
 
   useEffect(() => {
-    const debounce = setTimeout(fetchData, 300);
+    const debounce = setTimeout(() => fetchData({ reset: true }), 300);
     return () => clearTimeout(debounce);
   }, [fetchData]);
+
+  const loadMore = async () => {
+    const seq = requestSeq.current;
+    const next = pagesLoaded.current + 1;
+    setLoadingMore(true);
+    try {
+      const res = await getStudents({ ...listParams(), page: String(next), limit: String(PAGE_SIZE) });
+      if (seq !== requestSeq.current || !res.success || !res.data) return;
+      const more: StudentRow[] = res.data.students || [];
+      setStudents(prev => {
+        const seen = new Set(prev.map(s => s.id));
+        return [...prev, ...more.filter(s => !seen.has(s.id))];
+      });
+      if (res.data.pagination) setTotal(res.data.pagination.total);
+      pagesLoaded.current = next;
+    } catch (err) {
+      toast({ title: "Couldn't load more students", description: err instanceof Error ? err.message : "Please try again.", variant: "destructive" });
+    } finally {
+      setLoadingMore(false);
+    }
+  };
 
   const getStatusColor = (status: string) => {
     switch (status) {
@@ -161,12 +212,39 @@ export default function Students() {
     });
   };
 
-  const toggleAll = () => {
-    if (selectedIds.size === students.length && students.length > 0) {
+  const allSelected = students.length > 0 && students.length >= total && students.every(s => selectedIds.has(s.id));
+
+  // Select every student matching the filters (loading the rest of the list first)
+  const toggleAll = async () => {
+    if (allSelected) {
       setSelectedIds(new Set());
-    } else {
-      setSelectedIds(new Set(students.map(s => s.id)));
+      return;
     }
+    let list = students;
+    if (students.length < total) {
+      const seq = requestSeq.current;
+      setLoadingMore(true);
+      try {
+        const all: StudentRow[] = [];
+        for (let page = 1; page <= 100; page++) {
+          const res = await getStudents({ ...listParams(), page: String(page), limit: String(MAX_LIMIT) });
+          const batch: StudentRow[] = res.data?.students || [];
+          all.push(...batch);
+          if (batch.length < MAX_LIMIT) break;
+        }
+        if (seq !== requestSeq.current) return;
+        list = all;
+        setStudents(all);
+        setTotal(all.length);
+        pagesLoaded.current = Math.ceil(all.length / PAGE_SIZE);
+      } catch (err) {
+        toast({ title: "Couldn't load all students", description: err instanceof Error ? err.message : "Please try again.", variant: "destructive" });
+        return;
+      } finally {
+        setLoadingMore(false);
+      }
+    }
+    setSelectedIds(new Set(list.map(s => s.id)));
   };
 
   const selectedStudents = students.filter(s => selectedIds.has(s.id));
@@ -209,7 +287,7 @@ export default function Students() {
             {canCreate && (!isSuperAdmin || selectedInstituteId) && (
               <>
                 <StudentLoginHelp />
-                <BulkImportDialog onSuccess={fetchData} />
+                {canBulk && <BulkImportDialog onSuccess={fetchData} />}
                 <AddStudentDialog onSuccess={fetchData} />
               </>
             )}
@@ -266,11 +344,11 @@ export default function Students() {
         </div>
 
         {/* Bulk Actions Bar */}
-        {selectedIds.size > 0 && canCreate && (
+        {selectedStudents.length > 0 && canBulk && (
           <div className="flex items-center justify-between p-3 bg-primary/5 border border-primary/20 rounded-xl animate-in slide-in-from-top-2">
             <div className="flex items-center gap-3">
               <span className="text-sm font-medium text-primary">
-                {selectedIds.size} student{selectedIds.size > 1 ? 's' : ''} selected
+                {selectedStudents.length} student{selectedStudents.length > 1 ? 's' : ''} selected
               </span>
               <Button variant="outline" size="sm" onClick={() => setSelectedIds(new Set())}>
                 Clear Selection
@@ -300,6 +378,24 @@ export default function Students() {
           </div>
         )}
 
+        {/* Count + select all (bulk actions apply to every selected student, not only the loaded ones) */}
+        {!loading && !error && students.length > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-muted-foreground">
+            {canBulk ? (
+              <label className="flex items-center gap-2 cursor-pointer select-none">
+                <Checkbox
+                  checked={allSelected}
+                  disabled={loadingMore}
+                  onCheckedChange={() => { void toggleAll(); }}
+                  aria-label="Select all students"
+                />
+                Select all {total}
+              </label>
+            ) : <span />}
+            <span>Showing {students.length} of {total} student{total === 1 ? '' : 's'}</span>
+          </div>
+        )}
+
         {/* Students Grid */}
         {!loading && !error && (
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
@@ -307,12 +403,12 @@ export default function Students() {
               <Card
                 key={student.id}
                 className="overflow-hidden hover:shadow-card-hover transition-all duration-300 animate-scale-in"
-                style={{ animationDelay: `${index * 50}ms` }}
+                style={{ animationDelay: `${Math.min(index % PAGE_SIZE, 12) * 50}ms` }}
               >
                 <CardContent className="p-6">
                   <div className="flex items-start justify-between mb-4">
                     <div className="flex items-center gap-3">
-                      {canCreate && (
+                      {canBulk && (
                         <Checkbox
                           checked={selectedIds.has(student.id)}
                           onCheckedChange={() => toggleSelection(student.id)}
@@ -371,7 +467,7 @@ export default function Students() {
                     <div className="flex items-center justify-between">
                       {student.class_name && (
                         <Badge variant="secondary">
-                          {student.class_name}{student.section ? ` - ${student.section}` : ''}
+                          {student.class_name}{student.class_section ? ` - ${student.class_section}` : ''}
                         </Badge>
                       )}
                       <Badge className={cn("capitalize", getStatusColor(student.status))}>
@@ -393,6 +489,15 @@ export default function Students() {
                 </CardContent>
               </Card>
             ))}
+          </div>
+        )}
+
+        {!loading && !error && students.length < total && (
+          <div className="flex justify-center">
+            <Button variant="outline" onClick={loadMore} disabled={loadingMore}>
+              {loadingMore && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+              Load more ({total - students.length} more)
+            </Button>
           </div>
         )}
 

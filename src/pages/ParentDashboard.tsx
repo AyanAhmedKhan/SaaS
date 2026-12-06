@@ -1,3 +1,4 @@
+import { isPastDeadline } from "@/lib/utils";
 import { useState, useEffect, useCallback, useMemo } from "react";
 import { DashboardLayout } from "@/components/layout/DashboardLayout";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
@@ -8,7 +9,7 @@ import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { useAuth } from "@/contexts/AuthContext";
-import { AIInsightCard } from "@/components/dashboard/AIInsightCard";
+import { AIInsightCard, examTrend } from "@/components/dashboard/AIInsightCard";
 import {
   Calendar,
   CreditCard,
@@ -47,10 +48,13 @@ interface ChildStudent {
   roll_number?: string;
 }
 
+/** Per class period. present = attended (present + late); pct is NULL when nothing is recorded yet. */
 interface ChildAttendance {
   total: number;
   present: number;
-  pct: number;
+  late?: number;
+  absent?: number;
+  pct: number | null;
 }
 
 interface ExamRow {
@@ -100,6 +104,8 @@ interface ChildData {
   recentExams: ExamRow[];
   recentRemarks: RemarkRow[];
   assignments: AssignmentRow[];
+  /** Counts over every assignment in the window, not just the 8 listed */
+  assignmentCounts?: { total: number; pending: number };
   feeSummary: FeeSummary;
   upcomingExams: UpcomingExam[];
 }
@@ -116,7 +122,22 @@ interface EventRow {
   id: string;
   name: string;
   holiday_date: string;
-  reason?: string;
+  description?: string;
+}
+
+/** Parse 'YYYY-MM-DD' (or an ISO timestamp) as a local calendar date, so dates never shift by a day */
+function parseLocalDate(dateStr: string): Date {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr);
+  if (m) return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  const d = new Date(dateStr);
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate());
+}
+
+/** Whole calendar days from today to the date (0 = today, 1 = tomorrow, negative = past) */
+function calendarDaysUntil(dateStr: string): number {
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  return Math.round((parseLocalDate(dateStr).getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
 }
 
 // ═══════════════════════════════════════════
@@ -155,11 +176,14 @@ export default function ParentDashboard() {
   // Calculate aggregate stats across all children
   const aggregateStats = useMemo(() => {
     const totalPending = children.reduce((sum, c) => sum + (parseFloat(String(c.feeSummary?.pending_amount)) || 0), 0);
-    const totalAssignments = children.reduce((sum, c) => sum + (c.assignments?.length || 0), 0);
-    const pendingAssignments = children.reduce((sum, c) => sum + (c.assignments?.filter(a => a.status === 'pending').length || 0), 0);
-    const avgAttendance = children.length > 0 
-      ? children.reduce((sum, c) => sum + (Number(c.attendance?.pct) || 0), 0) / children.length 
-      : 0;
+    // Server-side counts cover every assignment in the window, not only the 8 listed per child
+    const totalAssignments = children.reduce((sum, c) => sum + (c.assignmentCounts?.total ?? c.assignments?.length ?? 0), 0);
+    const pendingAssignments = children.reduce((sum, c) => sum + (c.assignmentCounts?.pending ?? c.assignments?.filter(a => a.status === 'pending').length ?? 0), 0);
+    // Average only over children who have attendance recorded; null = nothing recorded yet
+    const withAttendance = children.filter(c => Number(c.attendance?.total) > 0);
+    const avgAttendance = withAttendance.length > 0
+      ? withAttendance.reduce((sum, c) => sum + (Number(c.attendance?.pct) || 0), 0) / withAttendance.length
+      : null;
     return { totalPending, totalAssignments, pendingAssignments, avgAttendance };
   }, [children]);
 
@@ -227,7 +251,7 @@ export default function ParentDashboard() {
                   <p className="text-xs text-white/80">Children</p>
                 </div>
                 <div className="text-center p-3 rounded-xl bg-white/10 backdrop-blur-sm">
-                  <p className="text-2xl font-bold">{Math.round(aggregateStats.avgAttendance)}%</p>
+                  <p className="text-2xl font-bold">{aggregateStats.avgAttendance === null ? "—" : `${Math.round(aggregateStats.avgAttendance)}%`}</p>
                   <p className="text-xs text-white/80">Attendance</p>
                 </div>
                 <div className="text-center p-3 rounded-xl bg-white/10 backdrop-blur-sm">
@@ -260,7 +284,9 @@ export default function ParentDashboard() {
               <div className="flex items-center justify-between">
                 <div>
                   <p className="text-sm text-muted-foreground">Avg. Attendance</p>
-                  <p className="text-2xl font-bold">{Math.round(aggregateStats.avgAttendance)}%</p>
+                  <p className={aggregateStats.avgAttendance === null ? "text-base font-semibold text-muted-foreground pt-1" : "text-2xl font-bold"}>
+                    {aggregateStats.avgAttendance === null ? "No records yet" : `${Math.round(aggregateStats.avgAttendance)}%`}
+                  </p>
                 </div>
                 <div className="p-3 rounded-full bg-green-500/10">
                   <Calendar className="h-6 w-6 text-green-500" />
@@ -375,15 +401,20 @@ function ChildView({
   navigate: (to: string) => void;
 }) {
   const { student, attendance, recentExams, recentRemarks, assignments, feeSummary, upcomingExams } = child;
+  // Counts are per class period; present = attended (present + late)
   const attPct = Number(attendance?.pct) || 0;
   const present = Number(attendance?.present) || 0;
+  const late = Number(attendance?.late) || 0;
   const total = Number(attendance?.total) || 0;
+  const hasAttendance = total > 0;
 
-  const avgScore = useMemo(() => {
-    if (!recentExams || recentExams.length === 0) return 0;
-    const s = recentExams.reduce((acc, e) => acc + ((e.marks_obtained ?? 0) / (e.max_marks || 100)) * 100, 0);
-    return Math.round(s / recentExams.length);
-  }, [recentExams]);
+  // recentExams arrive newest first; absent results are already excluded by the server
+  const examPercents = useMemo(
+    () => (recentExams || []).map(e => ((Number(e.marks_obtained) || 0) / (Number(e.max_marks) || 100)) * 100),
+    [recentExams]
+  );
+  const hasExams = examPercents.length > 0;
+  const avgScore = hasExams ? Math.round(examPercents.reduce((s, p) => s + p, 0) / examPercents.length) : 0;
 
   // Group exams by subject
   const subjects = useMemo(() => {
@@ -403,8 +434,8 @@ function ChildView({
     })).sort((a, b) => b.score - a.score);
   }, [recentExams]);
 
-  const topSubject = subjects.length > 0 ? subjects[0].name : "—";
-  const weakSubject = subjects.length > 1 ? subjects[subjects.length - 1].name : "—";
+  const topSubject = subjects.length > 0 ? subjects[0].name : undefined;
+  const weakSubject = subjects.length > 1 ? subjects[subjects.length - 1].name : undefined;
 
   const pendingAssignments = assignments?.filter(a => a.status === 'pending') || [];
   const submittedAssignments = assignments?.filter(a => a.status === 'submitted') || [];
@@ -422,15 +453,16 @@ function ChildView({
   };
 
   const formatDate = (dateStr: string) => {
-    return new Date(dateStr).toLocaleDateString("en-IN", { 
-      day: "numeric", 
-      month: "short", 
-      year: "numeric" 
+    return parseLocalDate(dateStr).toLocaleDateString("en-IN", {
+      day: "numeric",
+      month: "short",
+      year: "numeric"
     });
   };
 
+  // Compares calendar dates (not timestamps), so today's event says "Today", not "Tomorrow"
   const daysUntil = (dateStr: string) => {
-    const diff = Math.ceil((new Date(dateStr).getTime() - Date.now()) / (1000 * 60 * 60 * 24));
+    const diff = calendarDaysUntil(dateStr);
     if (diff === 0) return "Today";
     if (diff === 1) return "Tomorrow";
     if (diff < 0) return "Overdue";
@@ -463,17 +495,17 @@ function ChildView({
             <div className="grid grid-cols-3 gap-6">
               <div className="text-center">
                 <div className={`text-2xl font-bold ${
-                  attPct >= 80 ? 'text-green-600' : attPct >= 60 ? 'text-amber-600' : 'text-red-600'
+                  !hasAttendance ? 'text-muted-foreground' : attPct >= 80 ? 'text-green-600' : attPct >= 60 ? 'text-amber-600' : 'text-red-600'
                 }`}>
-                  {attPct}%
+                  {hasAttendance ? `${attPct}%` : '—'}
                 </div>
                 <p className="text-xs text-muted-foreground">Attendance</p>
               </div>
               <div className="text-center">
                 <div className={`text-2xl font-bold ${
-                  avgScore >= 80 ? 'text-green-600' : avgScore >= 60 ? 'text-amber-600' : 'text-red-600'
+                  !hasExams ? 'text-muted-foreground' : avgScore >= 80 ? 'text-green-600' : avgScore >= 60 ? 'text-amber-600' : 'text-red-600'
                 }`}>
-                  {avgScore}%
+                  {hasExams ? `${avgScore}%` : '—'}
                 </div>
                 <p className="text-xs text-muted-foreground">Avg. Score</p>
               </div>
@@ -491,10 +523,12 @@ function ChildView({
         data={{
           attendance: attPct,
           avgScore,
-          assignmentCompletion: assignments?.length ? Math.round((submittedAssignments.length / assignments.length) * 100) : 0,
-          recentTrend: avgScore >= 75 ? "improving" : avgScore >= 50 ? "stable" : "declining",
+          assignmentCompletion: assignments?.length ? Math.round((submittedAssignments.length / assignments.length) * 100) : -1,
+          recentTrend: examTrend(examPercents),
           topSubject,
           weakSubject,
+          hasAttendance,
+          hasExams,
         }}
         role="parent"
         studentId={student.id}
@@ -557,37 +591,49 @@ function ChildView({
             </CardTitle>
           </CardHeader>
           <CardContent className="space-y-4">
-            <div className="space-y-2">
-              <div className="flex justify-between text-sm">
-                <span className="text-muted-foreground">Present</span>
-                <span className="font-medium">{present}/{total} days</span>
+            {!hasAttendance ? (
+              <div className="flex items-center gap-3 p-3 rounded-lg border bg-muted/30 border-border">
+                <Calendar className="h-5 w-5 text-muted-foreground" />
+                <div>
+                  <p className="text-sm font-medium text-foreground">No records yet</p>
+                  <p className="text-xs text-muted-foreground">Attendance will show here once classes are marked.</p>
+                </div>
               </div>
-              <Progress 
-                value={attPct} 
-                className={`h-3 ${
-                  attPct >= 80 ? '[&>div]:bg-green-500' : 
-                  attPct >= 60 ? '[&>div]:bg-amber-500' : '[&>div]:bg-red-500'
-                }`} 
-              />
-            </div>
-            <div className={`flex items-center gap-3 p-3 rounded-lg border ${
-              attPct >= 80 ? 'bg-green-500/10 border-green-500/30' :
-              attPct >= 60 ? 'bg-amber-500/10 border-amber-500/30' : 'bg-red-500/10 border-red-500/30'
-            }`}>
-              {attPct >= 80 ? (
-                <CheckCircle2 className="h-5 w-5 text-green-600" />
-              ) : attPct >= 60 ? (
-                <AlertTriangle className="h-5 w-5 text-amber-600" />
-              ) : (
-                <AlertCircle className="h-5 w-5 text-red-600" />
-              )}
-              <div>
-                <p className="text-sm font-medium text-foreground">{attPct}% Overall</p>
-                <p className="text-xs text-muted-foreground">
-                  {attPct >= 80 ? 'Excellent attendance!' : attPct >= 60 ? 'Needs improvement' : 'Critical - Action needed'}
-                </p>
-              </div>
-            </div>
+            ) : (
+              <>
+                <div className="space-y-2">
+                  <div className="flex justify-between text-sm">
+                    <span className="text-muted-foreground">Attended{late > 0 ? ` (incl. ${late} late)` : ''}</span>
+                    <span className="font-medium">{present}/{total} classes</span>
+                  </div>
+                  <Progress
+                    value={attPct}
+                    className={`h-3 ${
+                      attPct >= 80 ? '[&>div]:bg-green-500' :
+                      attPct >= 60 ? '[&>div]:bg-amber-500' : '[&>div]:bg-red-500'
+                    }`}
+                  />
+                </div>
+                <div className={`flex items-center gap-3 p-3 rounded-lg border ${
+                  attPct >= 80 ? 'bg-green-500/10 border-green-500/30' :
+                  attPct >= 60 ? 'bg-amber-500/10 border-amber-500/30' : 'bg-red-500/10 border-red-500/30'
+                }`}>
+                  {attPct >= 80 ? (
+                    <CheckCircle2 className="h-5 w-5 text-green-600" />
+                  ) : attPct >= 60 ? (
+                    <AlertTriangle className="h-5 w-5 text-amber-600" />
+                  ) : (
+                    <AlertCircle className="h-5 w-5 text-red-600" />
+                  )}
+                  <div>
+                    <p className="text-sm font-medium text-foreground">{attPct}% Overall</p>
+                    <p className="text-xs text-muted-foreground">
+                      {attPct >= 80 ? 'Excellent attendance!' : attPct >= 60 ? 'Needs improvement' : 'Critical - Action needed'}
+                    </p>
+                  </div>
+                </div>
+              </>
+            )}
             <Button variant="outline" size="sm" className="w-full" onClick={() => navigate("/attendance")}>
               View Detailed Report
               <ChevronRight className="h-4 w-4 ml-auto" />
@@ -704,7 +750,9 @@ function ChildView({
                 Assignments
               </CardTitle>
               <CardDescription>
-                {pendingAssignments.length} pending, {submittedAssignments.length} submitted
+                {child.assignmentCounts
+                  ? `${child.assignmentCounts.pending} pending, ${child.assignmentCounts.total - child.assignmentCounts.pending} submitted`
+                  : `${pendingAssignments.length} pending, ${submittedAssignments.length} submitted`}
               </CardDescription>
             </div>
             <Button variant="ghost" size="sm" onClick={() => navigate("/assignments")}>
@@ -722,7 +770,7 @@ function ChildView({
                 <div className="space-y-3 pr-2">
                   {assignments.slice(0, 6).map((assignment) => {
                     const isPending = assignment.status === 'pending';
-                    const isOverdue = isPending && new Date(assignment.due_date) < new Date();
+                    const isOverdue = isPending && isPastDeadline(assignment.due_date);
                     return (
                       <div 
                         key={assignment.id} 
@@ -751,9 +799,9 @@ function ChildView({
                         <div className="flex items-center gap-2 mt-2 text-xs text-muted-foreground">
                           <Clock className="h-3 w-3" />
                           <span>Due: {formatDate(assignment.due_date)}</span>
-                          {!isPending && assignment.marks_obtained !== undefined && (
+                          {!isPending && assignment.marks_obtained != null && (
                             <span className="ml-auto text-green-600 font-medium">
-                              Score: {assignment.marks_obtained}/{assignment.max_marks}
+                              Score: {assignment.marks_obtained}/{assignment.max_marks ?? 100}
                             </span>
                           )}
                         </div>
@@ -938,16 +986,16 @@ function ChildView({
                   >
                     <div className="flex flex-col items-center justify-center w-12 h-12 rounded-lg bg-purple-500/20 text-purple-600">
                       <span className="text-lg font-bold leading-none">
-                        {new Date(event.holiday_date).getDate()}
+                        {parseLocalDate(event.holiday_date).getDate()}
                       </span>
                       <span className="text-[10px] uppercase">
-                        {new Date(event.holiday_date).toLocaleDateString("en-IN", { month: "short" })}
+                        {parseLocalDate(event.holiday_date).toLocaleDateString("en-IN", { month: "short" })}
                       </span>
                     </div>
                     <div className="flex-1 min-w-0">
                       <p className="font-medium text-sm text-foreground truncate">{event.name}</p>
-                      {event.reason && (
-                        <p className="text-xs text-muted-foreground truncate">{event.reason}</p>
+                      {event.description && (
+                        <p className="text-xs text-muted-foreground truncate">{event.description}</p>
                       )}
                     </div>
                     <Badge variant="outline" className="shrink-0">

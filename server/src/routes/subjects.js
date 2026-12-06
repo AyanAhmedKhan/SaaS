@@ -26,35 +26,55 @@ router.get('/by-class/:classId', asyncHandler(async (req, res) => {
         SELECT cs.class_id, cs.subject_id, cs.teacher_id, cs.periods_per_week FROM class_subjects cs
         UNION ALL
         SELECT ta.class_id, ta.subject_id, ta.teacher_id, NULL FROM teacher_assignments ta`;
-    let sql = `SELECT DISTINCT ON (s.name, s.id) s.*, l.teacher_id, l.periods_per_week, t.name as teacher_name
-         FROM (${linked}) l
-         JOIN subjects s ON l.subject_id = s.id
-         LEFT JOIN teachers t ON l.teacher_id = t.id
-         WHERE l.class_id = $1 AND s.is_active = true AND s.institute_id = $2`;
     const params = [req.params.classId, instId];
 
-    // For class/subject teachers, only show subjects they teach
-    let teacherId = null;
+    // Subject teachers only see the subjects they teach in this class;
+    // the class's own class teacher sees all of them (like an admin)
     if (req.user.role === 'faculty') {
         const teacherResult = await query('SELECT id FROM teachers WHERE user_id = $1 AND institute_id = $2', [req.user.id, instId]);
-        teacherId = teacherResult.rows[0]?.id || null;
+        const teacherId = teacherResult.rows[0]?.id || null;
+        let isClassTeacher = false;
         if (teacherId) {
-            params.push(teacherId);
-            sql += ` AND l.teacher_id = $${params.length}`;
+            const ct = await query(
+                `SELECT 1 WHERE EXISTS (SELECT 1 FROM classes WHERE id = $1 AND institute_id = $2 AND class_teacher_id = $3)
+                    OR EXISTS (SELECT 1 FROM teacher_assignments WHERE class_id = $1 AND teacher_id = $3 AND is_class_teacher = true)`,
+                [req.params.classId, instId, teacherId]
+            );
+            isClassTeacher = ct.rows.length > 0;
+        }
+        if (!isClassTeacher) {
+            let sql = `SELECT DISTINCT ON (s.name, s.id) s.*, l.teacher_id, l.periods_per_week, t.name as teacher_name, true AS is_linked
+                 FROM (${linked}) l
+                 JOIN subjects s ON l.subject_id = s.id
+                 LEFT JOIN teachers t ON l.teacher_id = t.id
+                 WHERE l.class_id = $1 AND s.is_active = true AND s.institute_id = $2`;
+            if (teacherId) {
+                params.push(teacherId);
+                sql += ` AND l.teacher_id = $${params.length}`;
+            }
+            sql += ' ORDER BY s.name, s.id, l.teacher_id NULLS LAST';
+            const { rows } = await query(sql, params);
+            return res.json({ success: true, data: { subjects: rows } });
         }
     }
 
-    sql += ' ORDER BY s.name, s.id, l.teacher_id NULLS LAST';
-
-    let { rows } = await query(sql, params);
-
-    // Nothing linked to this class yet: admins may pick from all active subjects
-    if (rows.length === 0 && req.user.role !== 'faculty') {
-        ({ rows } = await query(
-            'SELECT s.*, NULL AS teacher_id, NULL AS periods_per_week, NULL AS teacher_name FROM subjects s WHERE s.institute_id = $1 AND s.is_active = true ORDER BY s.name',
-            [instId]
-        ));
-    }
+    // Everyone else (and a class's class teacher) picks from every active subject of the institute.
+    // Subjects already linked to this class come first (is_linked = true, with their teacher),
+    // so linking one subject never hides the rest.
+    const { rows } = await query(
+        `SELECT s.*, l.teacher_id, l.periods_per_week, t.name AS teacher_name, (l.subject_id IS NOT NULL) AS is_linked
+         FROM subjects s
+         LEFT JOIN LATERAL (
+             SELECT x.subject_id, x.teacher_id, x.periods_per_week FROM (${linked}) x
+             WHERE x.class_id = $1 AND x.subject_id = s.id
+             ORDER BY x.teacher_id NULLS LAST
+             LIMIT 1
+         ) l ON true
+         LEFT JOIN teachers t ON l.teacher_id = t.id
+         WHERE s.institute_id = $2 AND s.is_active = true
+         ORDER BY (l.subject_id IS NOT NULL) DESC, s.name, s.id`,
+        params
+    );
     res.json({ success: true, data: { subjects: rows } });
 }));
 
@@ -80,17 +100,28 @@ router.post('/', authorize('institute_admin', 'super_admin'), asyncHandler(async
 
 // ── PUT /api/subjects/:id ──
 router.put('/:id', authorize('institute_admin', 'super_admin'), asyncHandler(async (req, res) => {
-    const { name, code, description, is_active } = req.body;
+    const { name, is_active } = req.body;
     const existing = await query('SELECT * FROM subjects WHERE id = $1', [req.params.id]);
     if (!existing.rows[0]) throw new AppError('Subject not found', 404);
     if (req.user.role !== 'super_admin' && existing.rows[0].institute_id !== req.instituteId) {
         throw new AppError('Access denied', 403);
     }
 
+    // code / description: not sent → unchanged; sent as "" (or null) → cleared
+    const optional = (key) => {
+        if (req.body[key] === undefined) return { set: false, value: null };
+        const v = req.body[key];
+        return { set: true, value: v === null || String(v).trim() === '' ? null : v };
+    };
+    const codeIn = optional('code');
+    const descIn = optional('description');
+
     await query(
-        `UPDATE subjects SET name = COALESCE($1, name), code = COALESCE($2, code), 
-         description = COALESCE($3, description), is_active = COALESCE($4, is_active) WHERE id = $5`,
-        [name, code, description, is_active, req.params.id]
+        `UPDATE subjects SET name = COALESCE($1, name),
+         code = CASE WHEN $2::boolean THEN $3 ELSE code END,
+         description = CASE WHEN $4::boolean THEN $5 ELSE description END,
+         is_active = COALESCE($6, is_active) WHERE id = $7`,
+        [typeof name === 'string' && name.trim() ? name : null, codeIn.set, codeIn.value, descIn.set, descIn.value, is_active ?? null, req.params.id]
     );
 
     const { rows } = await query('SELECT * FROM subjects WHERE id = $1', [req.params.id]);

@@ -21,7 +21,7 @@ import {
   DialogFooter,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { getStudents, getClasses, markAttendance as markAttendanceApi, getAttendance, getAttendanceSummary, getAttendanceMonthly, getAttendanceSubjectWise, getMyStudentProfile, getSyllabus, updateSyllabusEntry, getTimetable, getSubjectsByClass } from "@/lib/api";
+import { getStudents, getClasses, markAttendance as markAttendanceApi, getAttendance, getAttendanceSummary, getAttendanceMonthly, getAttendanceSubjectWise, getMyStudentProfile, getSyllabus, updateSyllabusEntry, getTimetable, getSubjectsByClass, getHolidays, type Holiday } from "@/lib/api";
 import { useAuth } from "@/contexts/AuthContext";
 import { cn } from "@/lib/utils";
 import { toast } from "sonner";
@@ -40,103 +40,161 @@ function StudentAttendanceView() {
   const isParent = isRole('parent');
   const [summary, setSummary] = useState<{ total: number; present: number; absent: number; late: number; percentage: number } | null>(null);
   const [subjectStats, setSubjectStats] = useState<{ name: string; percentage: number; total: number; present: number }[]>([]);
+  const [children, setChildren] = useState<Student[]>([]);
   const [studentId, setStudentId] = useState<string | undefined>(undefined);
+  const [resolving, setResolving] = useState(true); // finding which student to show
   const [loading, setLoading] = useState(true);
 
+  // 1. Work out the student: students use their own profile; parents (403 on /students/me/profile)
+  //    use the students list, which the backend scopes to their children — all of them, not just the first.
   useEffect(() => {
-    async function load() {
+    let cancelled = false;
+    async function resolveStudent() {
       try {
-        // Find the student_id: students use their own profile; parents (403 on /students/me/profile)
-        // use the students list, which the backend scopes to their children.
-        let sid: string | undefined;
         if (isParent) {
-          const childRes = await getStudents({ limit: '1' });
-          if (childRes.success && childRes.data) {
-            sid = (childRes.data as { students: Student[] }).students?.[0]?.id;
-          }
+          const childRes = await getStudents({ limit: '100' });
+          const list = childRes.success && childRes.data ? (childRes.data as { students: Student[] }).students || [] : [];
+          if (cancelled) return;
+          setChildren(list);
+          setStudentId(prev => (prev && list.some(c => c.id === prev) ? prev : list[0]?.id));
         } else {
           const profileRes = await getMyStudentProfile();
+          if (cancelled) return;
           if (profileRes.success && profileRes.data) {
-            sid = (profileRes.data as { student: { id: string; class_id?: string } }).student?.id;
+            setStudentId((profileRes.data as { student: { id: string; class_id?: string } }).student?.id);
           }
         }
-        setStudentId(sid);
-
-          // Fetch attendance summary for the student
-          if (sid) {
-            const summaryRes = await getAttendanceSummary({ student_id: sid });
-            if (summaryRes.success && summaryRes.data) {
-              const rows = (summaryRes.data as {
-                summary: Array<{
-                  total_days: number | string;
-                  present_days: number | string;
-                  absent_days: number | string;
-                  late_days: number | string;
-                  attendance_percentage: number | string;
-                }>
-              }).summary;
-              if (rows && rows.length > 0) {
-                const row = rows[0];
-                setSummary({
-                  total: Number(row.total_days) || 0,
-                  present: Number(row.present_days) || 0,
-                  absent: Number(row.absent_days) || 0,
-                  late: Number(row.late_days) || 0,
-                  percentage: Number(row.attendance_percentage) || 0,
-                });
-              }
-            }
-
-            // Fetch subject-wise stats
-            const subRes = await getAttendanceSubjectWise({ student_id: sid });
-            if (subRes.success && subRes.data) {
-              const dataList = (subRes.data as { subjectWise: { subject_name: string; percentage: string | number; total_classes: string | number; present: string | number }[] }).subjectWise || [];
-              setSubjectStats(dataList.map(d => ({
-                name: String(d.subject_name),
-                percentage: Number(d.percentage) || 0,
-                total: Number(d.total_classes) || 0,
-                present: Number(d.present) || 0
-              })));
-            }
-          }
       } catch {
-        // Silently fail — the calendar below will still work via auto-scoping
+        // Fall through: the page shows the "no records" state
       } finally {
-        setLoading(false);
+        if (!cancelled) setResolving(false);
       }
     }
-    load();
+    resolveStudent();
+    return () => { cancelled = true; };
   }, [isParent]);
 
+  // 2. Load the summary + subject-wise chart for the chosen student (re-runs when a parent switches child)
+  useEffect(() => {
+    if (resolving) return;
+    let cancelled = false;
+    async function load(sid: string) {
+      setLoading(true);
+      setSummary(null);
+      setSubjectStats([]);
+      try {
+        const [summaryRes, subRes] = await Promise.allSettled([
+          getAttendanceSummary({ student_id: sid }),
+          getAttendanceSubjectWise({ student_id: sid }),
+        ]);
+        if (cancelled) return;
+
+        if (summaryRes.status === 'fulfilled' && summaryRes.value.success && summaryRes.value.data) {
+          const rows = (summaryRes.value.data as {
+            summary: Array<{
+              total_days: number | string;
+              present_days: number | string;
+              absent_days: number | string;
+              late_days: number | string;
+              attendance_percentage: number | string;
+            }>
+          }).summary;
+          if (rows && rows.length > 0) {
+            const row = rows[0];
+            setSummary({
+              total: Number(row.total_days) || 0,
+              present: Number(row.present_days) || 0,
+              absent: Number(row.absent_days) || 0,
+              late: Number(row.late_days) || 0,
+              percentage: Number(row.attendance_percentage) || 0,
+            });
+          }
+        }
+
+        if (subRes.status === 'fulfilled' && subRes.value.success && subRes.value.data) {
+          const dataList = (subRes.value.data as { subjectWise: { subject_name: string; percentage: string | number; total_classes: string | number; present: string | number }[] }).subjectWise || [];
+          setSubjectStats(dataList.map(d => ({
+            name: String(d.subject_name),
+            percentage: Number(d.percentage) || 0,
+            total: Number(d.total_classes) || 0,
+            present: Number(d.present) || 0
+          })));
+        }
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    }
+    if (studentId) load(studentId);
+    else setLoading(false);
+    return () => { cancelled = true; };
+  }, [studentId, resolving]);
+
+  const selectedChild = children.find(c => c.id === studentId);
   const total = summary?.total || 0;
   const present = summary?.present || 0;
   const absent = summary?.absent || 0;
   const late = summary?.late || 0;
+  const attended = present + late; // late counts as attended
   const percentage = summary?.percentage || 0;
+  const busy = resolving || loading;
 
   return (
     <DashboardLayout>
       <div className="space-y-6 page-enter">
         {/* Page Header */}
-        <div>
-          <h1 className="text-2xl md:text-3xl font-extrabold tracking-tight">
-            {isParent ? "Child's Attendance" : 'My Attendance'}
-          </h1>
-          <p className="text-muted-foreground text-sm">
-            {isParent ? "View your child's attendance records and calendar." : 'View your attendance records and calendar.'}
-          </p>
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+          <div>
+            <h1 className="text-2xl md:text-3xl font-extrabold tracking-tight">
+              {isParent ? (selectedChild ? `${selectedChild.name}'s Attendance` : "Child's Attendance") : 'My Attendance'}
+            </h1>
+            <p className="text-muted-foreground text-sm">
+              {isParent ? "View your child's attendance records and calendar." : 'View your attendance records and calendar.'}
+            </p>
+          </div>
+          {isParent && children.length > 1 && (
+            <Select value={studentId} onValueChange={setStudentId}>
+              <SelectTrigger className="w-full sm:w-[240px]" aria-label="Choose child">
+                <SelectValue placeholder="Choose child" />
+              </SelectTrigger>
+              <SelectContent>
+                {children.map(c => (
+                  <SelectItem key={c.id} value={c.id}>
+                    {c.name}{c.class_name ? ` (${c.class_name}${c.section ? ` ${c.section}` : ''})` : ''}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
         </div>
 
         {/* Loading */}
-        {loading && (
+        {busy && (
           <div className="flex items-center justify-center h-40 gap-3">
             <Loader2 className="h-6 w-6 animate-spin text-primary" />
             <p className="text-muted-foreground text-sm">Loading attendance...</p>
           </div>
         )}
 
+        {/* Parent with no linked children */}
+        {!busy && isParent && children.length === 0 && (
+          <Card className="border-dashed">
+            <CardContent className="py-10 text-center text-sm text-muted-foreground">
+              No children are linked to your account yet. Please contact the institute office.
+            </CardContent>
+          </Card>
+        )}
+
+        {/* Nothing recorded yet */}
+        {!busy && studentId && summary && total === 0 && (
+          <Card className="border-dashed">
+            <CardContent className="py-10 text-center text-sm text-muted-foreground">
+              No attendance records yet.
+            </CardContent>
+          </Card>
+        )}
+
         {/* Summary Stats */}
-        {!loading && summary && (
+        {!busy && summary && total > 0 && (
           <>
             {/* Attendance Percentage Hero */}
             <Card className="shadow-xl border border-white/20 bg-white/50 dark:bg-zinc-900/50 backdrop-blur-xl overflow-hidden animate-scale-in">
@@ -163,20 +221,20 @@ function StudentAttendanceView() {
                   <div className="flex-1 space-y-5 w-full">
                     <div>
                       <h3 className="text-2xl font-bold bg-gradient-to-r from-primary to-blue-600 bg-clip-text text-transparent">Overall Attendance</h3>
-                      <p className="text-sm text-muted-foreground mt-1">{total} school days recorded</p>
+                      <p className="text-sm text-muted-foreground mt-1">{total} classes recorded (each period counts once)</p>
                     </div>
                     <div className="space-y-3">
                       <div className="space-y-1.5">
                         <div className="flex items-center justify-between text-sm">
-                          <span className="text-muted-foreground font-medium">Present</span>
-                          <span className="font-bold text-emerald-600 dark:text-emerald-400">{present} days</span>
+                          <span className="text-muted-foreground font-medium">Attended{late > 0 ? ` (incl. ${late} late)` : ''}</span>
+                          <span className="font-bold text-emerald-600 dark:text-emerald-400">{attended} classes</span>
                         </div>
-                        <Progress value={total > 0 ? (present / total) * 100 : 0} className="h-2.5 bg-emerald-500/10 [&>div]:bg-gradient-to-r [&>div]:from-emerald-400 [&>div]:to-emerald-600" />
+                        <Progress value={total > 0 ? (attended / total) * 100 : 0} className="h-2.5 bg-emerald-500/10 [&>div]:bg-gradient-to-r [&>div]:from-emerald-400 [&>div]:to-emerald-600" />
                       </div>
                       <div className="space-y-1.5">
                         <div className="flex items-center justify-between text-sm">
                           <span className="text-muted-foreground font-medium">Absent</span>
-                          <span className="font-bold text-red-500 dark:text-red-400">{absent} days</span>
+                          <span className="font-bold text-red-500 dark:text-red-400">{absent} classes</span>
                         </div>
                         <Progress value={total > 0 ? (absent / total) * 100 : 0} className="h-2.5 bg-red-500/10 [&>div]:bg-gradient-to-r [&>div]:from-red-400 [&>div]:to-red-600" />
                       </div>
@@ -276,7 +334,7 @@ function StudentAttendanceView() {
                   </div>
                   <div>
                     <p className="text-xl font-bold text-primary">{total}</p>
-                    <p className="text-xs text-muted-foreground">Total Days</p>
+                    <p className="text-xs text-muted-foreground">Total Classes</p>
                   </div>
                 </CardContent>
               </Card>
@@ -284,8 +342,8 @@ function StudentAttendanceView() {
           </>
         )}
 
-        {/* Attendance Calendar — backend auto-scopes for student role */}
-        <AttendanceCalendar studentId={studentId} />
+        {/* Attendance Calendar — backend auto-scopes for student role; parents pass the chosen child */}
+        {(!isParent || studentId) && <AttendanceCalendar studentId={studentId} />}
       </div>
     </DashboardLayout>
   );
@@ -313,52 +371,78 @@ function AdminAttendanceView() {
   const [error, setError] = useState<string | null>(null);
   const [showCalendar, setShowCalendar] = useState(true);
 
-  // Monthly Data for Calendar Highlights
+  // Monthly Data for Calendar Highlights (per-date, per-class totals — not every record)
   const [monthlyTimetable, setMonthlyTimetable] = useState<TimetableEntry[]>([]);
-  const [monthlyAttendance, setMonthlyAttendance] = useState<AttendanceRecord[]>([]);
+  const [monthlyDays, setMonthlyDays] = useState<{ date: string; class_id: string; total: number; absent: number }[]>([]);
+  const [monthHolidays, setMonthHolidays] = useState<Holiday[]>([]);
+  // Holiday on the selected date (may be outside the month shown in the calendar)
+  const [dateHoliday, setDateHoliday] = useState<Holiday | null>(null);
+
+  // Fallback when the day has no timetable periods: the teacher's classes, marked as "General"
+  const [fallbackClasses, setFallbackClasses] = useState<ClassType[] | null>(null);
 
   const canMark = isRole('super_admin', 'institute_admin', 'faculty');
   const dateStr = format(currentDate, 'yyyy-MM-dd'); // local (IST) date, not UTC
+  const todayStr = format(new Date(), 'yyyy-MM-dd');
+  const isFutureDate = dateStr > todayStr;
+  // Attendance can't be marked for future dates or holidays (the server enforces this too)
+  const markBlockedReason = isFutureDate
+    ? "Attendance can't be marked for a future date."
+    : dateHoliday
+      ? `${dateHoliday.name} is a holiday, so attendance can't be marked.`
+      : null;
 
-  // 1. Fetch Schedule for the Selected Date
+  // 1. Fetch Schedule (and any holiday) for the Selected Date
   const fetchPeriodsForDate = useCallback(async (date: Date) => {
-    try {
-      setLoadingPeriods(true);
-      const dayNum = String((date.getDay() + 6) % 7); // JS 0=Sunday -> schema 0=Monday
-      const res = await getTimetable({ day: dayNum });
-      if (res.success && res.data) {
-        setPeriods((res.data as { timetable: TimetableEntry[] }).timetable || []);
-      }
-    } catch (err) {
-      toast.error("Failed to load schedule for this date");
-    } finally {
-      setLoadingPeriods(false);
+    setLoadingPeriods(true);
+    const day = format(date, 'yyyy-MM-dd');
+    const dayNum = String((date.getDay() + 6) % 7); // JS 0=Sunday -> schema 0=Monday
+    const [ttRes, holRes] = await Promise.allSettled([
+      getTimetable({ day: dayNum }),
+      getHolidays({ from_date: day, to_date: day }),
+    ]);
+    if (ttRes.status === 'fulfilled' && ttRes.value.success && ttRes.value.data) {
+      setPeriods((ttRes.value.data as { timetable: TimetableEntry[] }).timetable || []);
+    } else {
+      setPeriods([]);
+      if (ttRes.status === 'rejected') toast.error("Failed to load schedule for this date");
     }
+    const hol = holRes.status === 'fulfilled' && holRes.value.success ? holRes.value.data?.holidays?.[0] : undefined;
+    setDateHoliday(hol && String(hol.date).slice(0, 10) === day ? hol : null);
+    setLoadingPeriods(false);
   }, []);
 
   useEffect(() => {
     fetchPeriodsForDate(currentDate);
   }, [currentDate, fetchPeriodsForDate]);
 
+  // No periods that day → load the classes this user can mark (scoped to the teacher by the server), once
+  useEffect(() => {
+    if (!canMark || loadingPeriods || periods.length > 0 || fallbackClasses !== null) return;
+    getClasses()
+      .then(res => setFallbackClasses(res.success && res.data ? (res.data as { classes: ClassType[] }).classes || [] : []))
+      .catch(() => setFallbackClasses([]));
+  }, [canMark, loadingPeriods, periods.length, fallbackClasses]);
+
   // Fetch Monthly Data for Calendar Highlighting
   useEffect(() => {
     async function loadMonthlyData() {
-      try {
-        const y = currentMonth.getFullYear().toString();
-        const m = (currentMonth.getMonth() + 1).toString();
-        const [ttRes, attRes] = await Promise.all([
-          getTimetable(), // fetches all classes for this teacher
-          getAttendanceMonthly({ year: y, month: m })
-        ]);
-        if (ttRes.success && ttRes.data) {
-          setMonthlyTimetable((ttRes.data as { timetable: TimetableEntry[] }).timetable || []);
-        }
-        if (attRes.success && attRes.data) {
-          setMonthlyAttendance((attRes.data as { records: AttendanceRecord[] }).records || []);
-        }
-      } catch (e) {
-        console.error("Failed to load monthly data", e);
+      const y = currentMonth.getFullYear().toString();
+      const m = (currentMonth.getMonth() + 1).toString();
+      const [ttRes, attRes, holRes] = await Promise.allSettled([
+        getTimetable(), // fetches all classes for this teacher
+        getAttendanceMonthly({ year: y, month: m, group: 'day' }),
+        getHolidays({ year: y, month: m }),
+      ]);
+      if (ttRes.status === 'fulfilled' && ttRes.value.success && ttRes.value.data) {
+        setMonthlyTimetable((ttRes.value.data as { timetable: TimetableEntry[] }).timetable || []);
       }
+      if (attRes.status === 'fulfilled' && attRes.value.success && attRes.value.data) {
+        setMonthlyDays((attRes.value.data as unknown as { days?: { date: string; class_id: string; total: number; absent: number }[] }).days || []);
+      } else {
+        setMonthlyDays([]);
+      }
+      setMonthHolidays(holRes.status === 'fulfilled' && holRes.value.success ? holRes.value.data?.holidays || [] : []);
     }
     if (canMark) {
       loadMonthlyData();
@@ -367,22 +451,31 @@ function AdminAttendanceView() {
 
   // 2. Fetch Details when a Period is Selected
   useEffect(() => {
+    let cancelled = false;
     async function loadDetails() {
+      // Always start from a clean roster so the previous period's marks can never be saved into this one
+      setStudents([]);
+      setAttendance({});
+      setSyllabusList([]);
+      setError(null);
       if (!selectedPeriod) return;
       try {
         setLoadingDetails(true);
-        setError(null);
 
-        const params: Record<string, string> = { class_id: selectedPeriod.class_id, date: dateStr };
-        if (selectedPeriod.subject_id) {
-          params.subject_id = selectedPeriod.subject_id;
-        }
+        // "General" (no subject) must only pre-fill from the general register, not from a subject's
+        const params: Record<string, string> = {
+          class_id: selectedPeriod.class_id,
+          date: dateStr,
+          subject_id: selectedPeriod.subject_id || 'general',
+          limit: '1000',
+        };
 
         const [studentRes, attRes, syllabusRes] = await Promise.all([
           getStudents({ class_id: selectedPeriod.class_id, status: 'active', limit: '1000' }),
           getAttendance(params),
           getSyllabus({ class_id: selectedPeriod.class_id })
         ]);
+        if (cancelled) return;
 
         if (studentRes.success && studentRes.data) {
           setStudents((studentRes.data as { students: Student[] }).students || []);
@@ -402,12 +495,17 @@ function AdminAttendanceView() {
           setSyllabusList(selectedPeriod.subject_id ? allSyllabus.filter(s => s.subject_id === selectedPeriod.subject_id) : allSyllabus);
         }
       } catch (err) {
+        if (cancelled) return;
+        setStudents([]);
+        setAttendance({});
+        setSyllabusList([]);
         setError(err instanceof Error ? err.message : "Failed to load details");
       } finally {
-        setLoadingDetails(false);
+        if (!cancelled) setLoadingDetails(false);
       }
     }
     loadDetails();
+    return () => { cancelled = true; };
   }, [selectedPeriod, dateStr]);
 
   // Calendar Helpers
@@ -420,6 +518,21 @@ function AdminAttendanceView() {
     const newDate = new Date(currentMonth.getFullYear(), currentMonth.getMonth(), day);
     setCurrentDate(newDate);
     setSelectedPeriod(null); // Return to list view
+  };
+  const hhmm = (t?: string | null) => (t ? t.slice(0, 5) : '');
+
+  // Open the register for a class with no timetable period that day ("General", no subject)
+  const openGeneralRegister = (cls: ClassType) => {
+    setSelectedPeriod({
+      id: `general-${cls.id}`,
+      class_id: cls.id,
+      class_name: cls.name,
+      section: cls.section,
+      day_of_week: (currentDate.getDay() + 6) % 7,
+      period_number: 0,
+      start_time: '',
+      end_time: '',
+    });
   };
 
   // Marking Actions
@@ -437,9 +550,15 @@ function AdminAttendanceView() {
   };
 
   const handleSave = async () => {
-    if (!selectedPeriod) return;
+    if (!selectedPeriod || loadingDetails || error) return;
+    if (markBlockedReason) {
+      toast.error(markBlockedReason);
+      return;
+    }
+    // Only students on the roster currently shown for this period
+    const rosterIds = new Set(students.map(s => s.id));
     const records = Object.entries(attendance)
-      .filter(([, status]) => status !== null)
+      .filter(([student_id, status]) => status !== null && rosterIds.has(student_id))
       .map(([student_id, status]) => ({ student_id, status: status as string }));
 
     if (records.length === 0) {
@@ -454,9 +573,10 @@ function AdminAttendanceView() {
 
       const res = await markAttendanceApi(payload);
       if (res.success) toast.success(`Attendance saved for ${records.length} students.`);
-      else toast.error("Failed to save attendance.");
-    } catch {
-      toast.error("Failed to save attendance.");
+      else toast.error((res as { message?: string }).message || "Failed to save attendance.");
+    } catch (err) {
+      // Show the server's reason (permission, holiday, wrong class…) instead of a generic message
+      toast.error(err instanceof Error && err.message ? err.message : "Failed to save attendance.");
     } finally {
       setSaving(false);
     }
@@ -487,6 +607,11 @@ function AdminAttendanceView() {
     return date.getDate() === today.getDate() && date.getMonth() === today.getMonth() && date.getFullYear() === today.getFullYear();
   };
 
+  const pad2 = (n: number) => n.toString().padStart(2, '0');
+  const monthDayStr = (day: number) => `${currentMonth.getFullYear()}-${pad2(currentMonth.getMonth() + 1)}-${pad2(day)}`;
+  const holidayOnDay = (day: number | null) =>
+    day ? monthHolidays.find(h => String(h.date).slice(0, 10) === monthDayStr(day)) : undefined;
+
   const getDayStatus = (day: number | null): 'mass_bunk' | 'scheduled' | null => {
     if (!day) return null;
     const dateObj = new Date(currentMonth.getFullYear(), currentMonth.getMonth(), day);
@@ -496,17 +621,18 @@ function AdminAttendanceView() {
     const scheduledClasses = monthlyTimetable.filter(t => Number(t.day_of_week) === dayOfWeek);
     if (scheduledClasses.length === 0) return null;
 
-    // Check for mass bunk
-    const pad = (n: number) => n.toString().padStart(2, '0');
-    const dateStrLocal = `${currentMonth.getFullYear()}-${pad(currentMonth.getMonth() + 1)}-${pad(day)}`;
+    // Check for mass bunk: every record for the scheduled classes that day is 'absent'
+    const dateStrLocal = monthDayStr(day);
     const scheduledClassIds = scheduledClasses.map(t => t.class_id);
 
-    const dayRecords = monthlyAttendance.filter(r =>
-      r.date.startsWith(dateStrLocal) &&
+    const dayRows = monthlyDays.filter(r =>
+      String(r.date).startsWith(dateStrLocal) &&
       scheduledClassIds.includes(r.class_id)
     );
+    const total = dayRows.reduce((s, r) => s + Number(r.total), 0);
+    const absent = dayRows.reduce((s, r) => s + Number(r.absent), 0);
 
-    if (dayRecords.length > 0 && dayRecords.every(r => r.status === 'absent')) {
+    if (total > 0 && absent === total) {
       return 'mass_bunk';
     }
     return 'scheduled';
@@ -538,6 +664,10 @@ function AdminAttendanceView() {
     absent: Object.values(attendance).filter(s => s === 'absent').length,
     late: Object.values(attendance).filter(s => s === 'late').length,
   };
+  const markedCount = students.filter(s => attendance[s.id]).length;
+  // Mark All / Save only for a roster that finished loading without error, on a markable date
+  const showRosterActions = !loadingDetails && !error && students.length > 0;
+  const saveDisabled = saving || loadingDetails || !!error || !!markBlockedReason || markedCount === 0;
 
   const daysInMonth = getDaysInMonth(currentMonth);
   const calendarDays = [...Array(getFirstDayOfMonth(currentMonth)).fill(null), ...Array.from({ length: daysInMonth }, (_, i) => i + 1)];
@@ -588,7 +718,10 @@ function AdminAttendanceView() {
                     {calendarDays.map((day, idx) => {
                       const isSelected = day && currentDate.getDate() === day && currentDate.getMonth() === currentMonth.getMonth() && currentDate.getFullYear() === currentMonth.getFullYear();
                       const isTdy = day && isToday(new Date(currentMonth.getFullYear(), currentMonth.getMonth(), day));
-                      const status = getDayStatus(day);
+                      const holiday = holidayOnDay(day);
+                      const isFutureDay = !!day && monthDayStr(day) > todayStr;
+                      // Holidays and future days get no scheduled/mass-bunk colouring: nothing can be marked there
+                      const status = holiday || isFutureDay ? null : getDayStatus(day);
 
                       return (
                         <button
@@ -599,13 +732,15 @@ function AdminAttendanceView() {
                             "h-10 w-full text-xs font-semibold rounded-lg transition-all relative overflow-hidden flex items-center justify-center",
                             !day && "invisible",
                             day && "hover:bg-blue-200 dark:hover:bg-blue-800 cursor-pointer",
-                            day && !isTdy && !isSelected && status === null && "bg-white dark:bg-zinc-900 border border-transparent",
+                            day && !isTdy && !isSelected && status === null && !holiday && "bg-white dark:bg-zinc-900 border border-transparent",
+                            isFutureDay && !isSelected && "text-muted-foreground/50",
                             isTdy && !isSelected && "border-2 border-primary font-bold bg-white dark:bg-zinc-900",
                             isSelected && "bg-primary text-white shadow-lg scale-105 z-10",
+                            !isSelected && holiday && "bg-blue-50 text-blue-700 dark:bg-blue-900/40 dark:text-blue-300 border border-blue-200 dark:border-blue-800",
                             !isSelected && status === 'scheduled' && "bg-emerald-50 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800",
                             !isSelected && status === 'mass_bunk' && "bg-red-50 text-red-700 dark:bg-red-900/50 dark:text-red-300 border border-red-200 dark:border-red-800"
                           )}
-                          title={status === 'mass_bunk' ? 'Mass Bunk (All Absent)' : status === 'scheduled' ? 'Classes Scheduled' : ''}
+                          title={holiday ? `Holiday: ${holiday.name}` : isFutureDay ? 'Future date' : status === 'mass_bunk' ? 'Mass Bunk (All Absent)' : status === 'scheduled' ? 'Classes Scheduled' : ''}
                         >
                           <span className="relative z-10">{day}</span>
                           {status === 'scheduled' && !isSelected && (
@@ -649,17 +784,58 @@ function AdminAttendanceView() {
                   Scheduled Classes
                 </h2>
 
+                {markBlockedReason && !loadingPeriods && (
+                  <div className="flex items-center gap-3 p-4 rounded-xl border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/40 text-sm text-blue-800 dark:text-blue-200">
+                    <AlertCircle className="h-5 w-5 shrink-0" />
+                    <span>{markBlockedReason}</span>
+                  </div>
+                )}
+
                 {loadingPeriods ? (
                   <div className="flex items-center justify-center h-40 gap-3">
                     <Loader2 className="h-6 w-6 animate-spin text-primary" />
                     <p className="text-muted-foreground text-sm">Loading schedule...</p>
                   </div>
                 ) : periods.length === 0 ? (
-                  <div className="text-center py-16 rounded-xl bg-white dark:bg-zinc-900 border border-gray-200 dark:border-zinc-800 border-dashed">
-                    <Calendar className="h-12 w-12 text-muted-foreground mx-auto mb-3 opacity-50" />
-                    <p className="text-lg font-semibold text-muted-foreground">No classes scheduled</p>
-                    <p className="text-sm text-muted-foreground mt-1">Select a different date from the calendar</p>
-                  </div>
+                  canMark && fallbackClasses && fallbackClasses.length > 0 ? (
+                    /* No timetable for this day: mark any of your classes as a "General" register */
+                    <div className="space-y-3">
+                      <p className="text-sm text-muted-foreground">
+                        No periods are set in the timetable for this day. You can still take a general register for your classes.
+                      </p>
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        {fallbackClasses.map(cls => (
+                          <Card key={cls.id} className="border-2 border-transparent hover:border-primary/50 transition-all">
+                            <CardContent className="p-5 flex items-center justify-between gap-3">
+                              <div className="min-w-0">
+                                <h3 className="text-xl font-black truncate">{cls.name} {cls.section}</h3>
+                                <p className="text-sm text-muted-foreground">
+                                  {cls.student_count != null ? `${cls.student_count} students` : 'General register'}
+                                </p>
+                              </div>
+                              <Button
+                                size="sm"
+                                className="rounded-full px-4 shrink-0"
+                                disabled={!!markBlockedReason}
+                                onClick={() => openGeneralRegister(cls)}
+                              >
+                                Mark (General)
+                                <ChevronRight className="h-4 w-4 ml-1" />
+                              </Button>
+                            </CardContent>
+                          </Card>
+                        ))}
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="text-center py-16 rounded-xl bg-white dark:bg-zinc-900 border border-gray-200 dark:border-zinc-800 border-dashed">
+                      <Calendar className="h-12 w-12 text-muted-foreground mx-auto mb-3 opacity-50" />
+                      <p className="text-lg font-semibold text-muted-foreground">No classes scheduled</p>
+                      <p className="text-sm text-muted-foreground mt-1">
+                        {canMark && fallbackClasses === null ? 'Loading your classes…' : 'Select a different date from the calendar'}
+                      </p>
+                    </div>
+                  )
                 ) : (
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     {periods.map((period, index) => {
@@ -669,12 +845,13 @@ function AdminAttendanceView() {
                         <Card
                           key={period.id}
                           className={cn(
-                            "group cursor-pointer hover:shadow-xl transition-all duration-300 border-2",
+                            "group transition-all duration-300 border-2",
+                            markBlockedReason ? "opacity-70 cursor-default" : "cursor-pointer hover:shadow-xl",
                             isRunning
                               ? "border-primary shadow-primary/20 bg-primary/5 scale-[1.02]"
                               : "border-transparent hover:border-primary/50"
                           )}
-                          onClick={() => setSelectedPeriod(period)}
+                          onClick={() => { if (!markBlockedReason) setSelectedPeriod(period); }}
                           style={{ animationDelay: `${index * 50}ms` }}
                         >
                           <CardContent className="p-5">
@@ -687,7 +864,7 @@ function AdminAttendanceView() {
                               </span>
                               <span className="text-sm font-semibold text-muted-foreground flex items-center gap-1">
                                 <Clock className="h-3.5 w-3.5" />
-                                {period.start_time} - {period.end_time}
+                                {hhmm(period.start_time)} - {hhmm(period.end_time)}
                               </span>
                             </div>
 
@@ -702,7 +879,7 @@ function AdminAttendanceView() {
                                 <Target className="h-4 w-4 opacity-70" />
                                 Room: {period.room || 'N/A'}
                               </p>
-                              <Button size="sm" className={cn("rounded-full px-6 transition-all", isRunning && "px-8 shadow-lg shadow-primary/30")}>
+                              <Button size="sm" disabled={!!markBlockedReason} className={cn("rounded-full px-6 transition-all", isRunning && "px-8 shadow-lg shadow-primary/30")}>
                                 Mark
                                 <ChevronRight className="h-4 w-4 ml-1" />
                               </Button>
@@ -739,9 +916,13 @@ function AdminAttendanceView() {
                         <p className="text-muted-foreground font-medium mt-1 flex items-center gap-2">
                           <Book className="h-4 w-4" />
                           {selectedPeriod.subject_name || 'General Class'}
-                          <span className="mx-2 opacity-50">•</span>
-                          <Clock className="h-4 w-4" />
-                          {selectedPeriod.start_time} - {selectedPeriod.end_time}
+                          {selectedPeriod.start_time && (
+                            <>
+                              <span className="mx-2 opacity-50">•</span>
+                              <Clock className="h-4 w-4" />
+                              {hhmm(selectedPeriod.start_time)} - {hhmm(selectedPeriod.end_time)}
+                            </>
+                          )}
                         </p>
                       </div>
 
@@ -831,8 +1012,8 @@ function AdminAttendanceView() {
 
                   {/* Student Roster */}
                   <div className="lg:col-span-2 space-y-4">
-                    {/* Bulk Actions Menu */}
-                    {students.length > 0 && (
+                    {/* Bulk Actions Menu — only once this period's roster has loaded without error */}
+                    {showRosterActions && (
                       <Card className="shadow-sm">
                         <CardContent className="p-3 flex flex-col sm:flex-row items-center justify-between gap-4">
                           <div className="flex gap-2 w-full sm:w-auto">
@@ -854,8 +1035,8 @@ function AdminAttendanceView() {
                           {canMark && (
                             <Button
                               onClick={handleSave}
-                              disabled={saving || Object.values(attendance).every(s => s === null)}
-                              className="w-full sm:w-auto bg-gradient-to-r from-primary to-blue-600 hover:from-primary/90 hover:to-blue-600/90 shadow-lg font-bold"
+                              disabled={saveDisabled}
+                              className="hidden sm:inline-flex w-full sm:w-auto bg-gradient-to-r from-primary to-blue-600 hover:from-primary/90 hover:to-blue-600/90 shadow-lg font-bold"
                             >
                               {saving ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : <Save className="h-4 w-4 mr-2" />}
                               Save Register
@@ -929,6 +1110,20 @@ function AdminAttendanceView() {
                             )}
                           </div>
                         ))}
+                      </div>
+                    )}
+
+                    {/* Mobile: Save stays reachable at the bottom while scrolling a long roster */}
+                    {showRosterActions && canMark && (
+                      <div className="sm:hidden sticky bottom-0 z-20 -mx-1 px-1 pt-2 pb-3 bg-gradient-to-t from-background via-background to-background/80">
+                        <Button
+                          onClick={handleSave}
+                          disabled={saveDisabled}
+                          className="w-full h-11 bg-gradient-to-r from-primary to-blue-600 shadow-lg font-bold"
+                        >
+                          {saving ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : <Save className="h-4 w-4 mr-2" />}
+                          Save Register ({markedCount}/{students.length})
+                        </Button>
                       </div>
                     )}
                   </div>

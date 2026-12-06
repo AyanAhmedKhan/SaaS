@@ -22,6 +22,13 @@ import type { Institute } from "@/types";
 // day_of_week convention (ManageTimetableDialog, seed, StudentDashboard): 0 = Monday ... 6 = Sunday
 const DAY_NAMES = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
 
+// "2026-12-10" (DATE columns come back as plain strings) → local midnight of that day
+const parseDateOnly = (s: string) => {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(s);
+  return m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])) : new Date(s);
+};
+const formatShortDate = (d: Date) => d.toLocaleDateString("en-IN", { weekday: "short", day: "numeric", month: "short" });
+
 export default function Timetable() {
   const { isRole } = useAuth();
   const [entries, setEntries] = useState<TimetableEntry[]>([]);
@@ -73,7 +80,8 @@ export default function Timetable() {
       const [ttRes, clsRes, examRes] = await Promise.all([
         getTimetable(params),
         showClassFilter ? getClasses(isSuperAdmin && selectedInstituteId ? { institute_id: selectedInstituteId } : undefined) : Promise.resolve(null),
-        getExams({ ...params, status: "upcoming" }),
+        // today's + upcoming exams, nearest first; only this week's are placed on the grid
+        getExams({ ...params, status: "scheduled", limit: "100" }),
       ]);
 
       if (ttRes.success && ttRes.data) {
@@ -94,11 +102,32 @@ export default function Timetable() {
 
   useEffect(() => { fetchData(); }, [fetchData]);
 
+  // The grid shows the current week (Monday..Sunday); exams are placed only if their date is in it
+  const weekStart = new Date();
+  weekStart.setHours(0, 0, 0, 0);
+  weekStart.setDate(weekStart.getDate() - ((weekStart.getDay() + 6) % 7)); // back to Monday
+  const dateOfDay = (dayNum: number) => {
+    const d = new Date(weekStart);
+    d.setDate(weekStart.getDate() + dayNum);
+    return d;
+  };
+  const weekExams = exams.filter(e => {
+    if (!e.exam_date) return false;
+    const diff = Math.round((parseDateOnly(e.exam_date).getTime() - weekStart.getTime()) / 86_400_000);
+    return diff >= 0 && diff <= 6;
+  });
+
+  // Several classes on screen ("All Classes", a parent with two children, a teacher's own periods):
+  // list every class's period in a cell and label each with its class
+  const multiClass = new Set(entries.map(e => e.class_id)).size > 1;
+  const showClassLabel = multiClass || isRole('faculty');
+  const classLabel = (e: { class_name?: string; section?: string }) => [e.class_name, e.section].filter(Boolean).join(" ");
+
   // Group entries by day
   const dayMap = new Map<number, { periods: TimetableEntry[], exams: Exam[] }>();
 
-  // First initialize all 7 days for a complete week view if we have data
-  if (entries.length > 0 || exams.length > 0) {
+  // First initialize Mon-Sat for a complete week view if we have data
+  if (entries.length > 0 || weekExams.length > 0) {
     for (let i = 0; i <= 5; i++) dayMap.set(i, { periods: [], exams: [] }); // Mon-Sat
   }
 
@@ -108,14 +137,11 @@ export default function Timetable() {
     dayMap.set(e.day_of_week, list);
   });
 
-  exams.forEach(e => {
-    if (e.exam_date) {
-      const date = new Date(e.exam_date);
-      const dayOfWeek = (date.getDay() + 6) % 7; // JS 0=Sunday -> schema 0=Monday
-      const list = dayMap.get(dayOfWeek) || { periods: [], exams: [] };
-      list.exams.push(e);
-      dayMap.set(dayOfWeek, list);
-    }
+  weekExams.forEach(e => {
+    const dayOfWeek = (parseDateOnly(e.exam_date as string).getDay() + 6) % 7; // JS 0=Sunday -> schema 0=Monday
+    const list = dayMap.get(dayOfWeek) || { periods: [], exams: [] };
+    list.exams.push(e);
+    dayMap.set(dayOfWeek, list);
   });
 
   // Sorted unique days
@@ -123,6 +149,9 @@ export default function Timetable() {
 
   // All unique periods across all days for table header alignment
   const allPeriods = Array.from(new Set(entries.map(e => e.period_number))).sort((a, b) => a - b);
+
+  const byClass = (a: TimetableEntry, b: TimetableEntry) =>
+    classLabel(a).localeCompare(classLabel(b), undefined, { numeric: true });
 
   const getPeriodColor = (entry?: TimetableEntry) => {
     if (!entry) return "bg-muted/30 border-muted-foreground/10 text-muted-foreground";
@@ -166,6 +195,12 @@ export default function Timetable() {
                 <Settings2 className="h-4 w-4 mr-2" />
                 Manage Timetable
               </Button>
+            )}
+            {canManage && classFilter === "all" && (!isSuperAdmin || selectedInstituteId) && (
+              <span className="text-xs text-muted-foreground flex items-center gap-1.5">
+                <Settings2 className="h-3.5 w-3.5" />
+                Select a class to manage its timetable
+              </span>
             )}
           </div>
         </div>
@@ -223,7 +258,7 @@ export default function Timetable() {
         )}
 
         {/* Empty */}
-        {!loading && !error && entries.length === 0 && exams.length === 0 && (
+        {!loading && !error && entries.length === 0 && weekExams.length === 0 && (
           <div className="text-center py-16 bg-card rounded-2xl border border-dashed shadow-sm">
             <div className="h-16 w-16 rounded-2xl bg-muted/50 flex items-center justify-center mx-auto mb-4">
               <Clock className="h-8 w-8 text-muted-foreground/30" />
@@ -233,7 +268,7 @@ export default function Timetable() {
           </div>
         )}
 
-        {!loading && !error && (entries.length > 0 || exams.length > 0) && (
+        {!loading && !error && (entries.length > 0 || weekExams.length > 0) && (
           <>
             {/* Mobile View — cards per day */}
             <div className="md:hidden space-y-4">
@@ -241,13 +276,18 @@ export default function Timetable() {
                 const dayData = dayMap.get(dayNum) || { periods: [], exams: [] };
                 if (dayData.periods.length === 0 && dayData.exams.length === 0) return null;
 
-                const dayEntries = dayData.periods.sort((a, b) => a.period_number - b.period_number);
+                const dayEntries = [...dayData.periods].sort((a, b) => a.period_number - b.period_number || byClass(a, b));
 
                 return (
                   <Card key={dayNum} className="shadow-sm border-border/50">
                     <CardHeader className="pb-3 bg-muted/20 border-b border-border/50">
                       <CardTitle className="text-lg flex justify-between items-center">
-                        {DAY_NAMES[dayNum]}
+                        <span>
+                          {DAY_NAMES[dayNum]}
+                          <span className="ml-2 text-xs font-medium text-muted-foreground">
+                            {dateOfDay(dayNum).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}
+                          </span>
+                        </span>
                         {dayData.exams.length > 0 && (
                           <Badge variant="destructive" className="bg-red-500 text-white">
                             {dayData.exams.length} Exam{dayData.exams.length > 1 ? 's' : ''}
@@ -269,11 +309,14 @@ export default function Timetable() {
                             <Badge variant="outline" className="text-[10px] border-red-500/30 font-bold uppercase tracking-wider">{exam.exam_type.replace('_', ' ')}</Badge>
                           </div>
                           <div className="flex flex-col gap-1 text-sm mt-2 relative z-10 opacity-90">
+                            {exam.exam_date && (
+                              <span className="font-semibold">{formatShortDate(parseDateOnly(exam.exam_date))}</span>
+                            )}
                             {exam.subject_name && (
                               <span className="font-medium">Subject: {exam.subject_name}</span>
                             )}
                             {exam.class_name && (
-                              <span className="opacity-80">Class: {exam.class_name}</span>
+                              <span className="opacity-80">Class: {classLabel(exam)}</span>
                             )}
                           </div>
                         </div>
@@ -282,10 +325,13 @@ export default function Timetable() {
                       {/* Render Classes */}
                       {dayEntries.map(entry => (
                         <div key={entry.id} className={`p-3 rounded-lg border ${getPeriodColor(entry)}`}>
-                          <div className="flex items-center justify-between mb-1">
+                          <div className="flex items-center justify-between mb-1 gap-2">
                             <span className="font-medium">{entry.subject_name || "—"}</span>
-                            <Badge variant="outline" className="text-xs bg-background/50">Period {entry.period_number}</Badge>
+                            <Badge variant="outline" className="text-xs bg-background/50 shrink-0">Period {entry.period_number}</Badge>
                           </div>
+                          {showClassLabel && classLabel(entry) && (
+                            <Badge variant="secondary" className="text-[11px] font-semibold">{classLabel(entry)}</Badge>
+                          )}
                           <div className="flex items-center gap-4 text-sm opacity-80 mt-2">
                             <span className="flex items-center gap-1.5 font-medium">
                               <Clock className="h-3.5 w-3.5" />
@@ -321,6 +367,9 @@ export default function Timetable() {
                           <th key={d} className="text-center p-4 font-bold text-foreground min-w-[180px]">
                             <div className="flex flex-col items-center">
                               {DAY_NAMES[d]}
+                              <span className="text-[11px] font-medium text-muted-foreground">
+                                {dateOfDay(d).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}
+                              </span>
                               {(dayMap.get(d)?.exams?.length || 0) > 0 && (
                                 <Badge variant="destructive" className="mt-2 text-[10px] scale-90">EXAMS SCHEDULED</Badge>
                               )}
@@ -342,11 +391,14 @@ export default function Timetable() {
                             return (
                               <td key={`exam-col-${d}`} className="p-3 align-top">
                                 <div className="space-y-2">
-                                  {dailyExams.map((exam, idx) => (
-                                    <div key={`desk-exam-${idx}`} className="p-3 rounded-xl border border-red-500/30 bg-red-500/10 text-red-700 dark:text-red-400 shadow-sm relative overflow-hidden group">
+                                  {dailyExams.map((exam) => (
+                                    <div key={`desk-exam-${exam.id}`} className="p-3 rounded-xl border border-red-500/30 bg-red-500/10 text-red-700 dark:text-red-400 shadow-sm relative overflow-hidden group">
                                       <div className="absolute top-0 right-0 w-16 h-16 bg-red-500/20 rounded-full blur-xl -translate-y-1/2 translate-x-1/2 transition-transform group-hover:scale-150"></div>
                                       <div className="font-bold mb-1 relative z-10">{exam.name}</div>
-                                      <div className="text-xs font-medium opacity-90 relative z-10">{exam.class_name} {exam.subject_name ? `• ${exam.subject_name}` : ''}</div>
+                                      {exam.exam_date && (
+                                        <div className="text-xs font-semibold relative z-10 mb-0.5">{formatShortDate(parseDateOnly(exam.exam_date))}</div>
+                                      )}
+                                      <div className="text-xs font-medium opacity-90 relative z-10">{classLabel(exam)} {exam.subject_name ? `• ${exam.subject_name}` : ''}</div>
                                       <Badge variant="outline" className="mt-2 text-[9px] border-red-500/30 uppercase tracking-wider relative z-10 bg-background/50 backdrop-blur">
                                         {exam.exam_type.replace('_', ' ')}
                                       </Badge>
@@ -360,42 +412,48 @@ export default function Timetable() {
                       )}
 
                       {/* Standard Periods */}
-                      {allPeriods.map((pNum, index) => (
+                      {allPeriods.map((pNum) => (
                         <tr key={pNum} className="border-b border-border/50 last:border-0 hover:bg-muted/5 transition-colors">
                           <td className="p-4 font-semibold text-muted-foreground border-r border-border/50 text-center">
                             Period {pNum}
                           </td>
                           {days.map(d => {
-                            const entry = (dayMap.get(d)?.periods || []).find(e => e.period_number === pNum);
+                            // every class's period in this slot, not just the first one found
+                            const cellEntries = (dayMap.get(d)?.periods || []).filter(e => e.period_number === pNum).sort(byClass);
                             return (
                               <td key={d} className="p-2 border-r border-border/10 last:border-0 align-top">
-                                <div className={`p-3 rounded-xl border ${getPeriodColor(entry)} h-full min-h-[100px] flex flex-col justify-between transition-colors`}>
-                                  {entry ? (
-                                    <>
-                                      <div>
-                                        <div className="font-bold mb-1 text-foreground/90">{entry.subject_name || "—"}</div>
-                                        {entry.teacher_name && (
-                                          <div className="text-xs font-medium opacity-70 mb-2">{entry.teacher_name}</div>
-                                        )}
-                                      </div>
-                                      <div className="flex items-center justify-between mt-2 pt-2 border-t border-black/5 dark:border-white/5">
-                                        <div className="flex items-center gap-1.5 text-xs font-semibold opacity-70">
-                                          <Clock className="h-3 w-3" />
-                                          <span>{entry.start_time?.slice(0, 5)}</span>
+                                {cellEntries.length === 0 ? (
+                                  <div className={`p-3 rounded-xl border ${getPeriodColor()} h-full min-h-[100px] flex items-center justify-center`}>
+                                    <div className="w-8 h-1 rounded-full bg-border/50"></div>
+                                  </div>
+                                ) : (
+                                  <div className="space-y-2">
+                                    {cellEntries.map(entry => (
+                                      <div key={entry.id} className={`p-3 rounded-xl border ${getPeriodColor(entry)} ${cellEntries.length === 1 ? "min-h-[100px]" : ""} flex flex-col justify-between transition-colors`}>
+                                        <div>
+                                          {showClassLabel && classLabel(entry) && (
+                                            <Badge variant="secondary" className="mb-1.5 text-[10px] font-semibold">{classLabel(entry)}</Badge>
+                                          )}
+                                          <div className="font-bold mb-1 text-foreground/90">{entry.subject_name || "—"}</div>
+                                          {entry.teacher_name && (
+                                            <div className="text-xs font-medium opacity-70 mb-2">{entry.teacher_name}</div>
+                                          )}
                                         </div>
-                                        {entry.room && (
-                                          <div className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider bg-background/50 px-1.5 py-0.5 rounded">
-                                            {entry.room}
+                                        <div className="flex items-center justify-between mt-2 pt-2 border-t border-black/5 dark:border-white/5">
+                                          <div className="flex items-center gap-1.5 text-xs font-semibold opacity-70">
+                                            <Clock className="h-3 w-3" />
+                                            <span>{entry.start_time?.slice(0, 5)}</span>
                                           </div>
-                                        )}
+                                          {entry.room && (
+                                            <div className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider bg-background/50 px-1.5 py-0.5 rounded">
+                                              {entry.room}
+                                            </div>
+                                          )}
+                                        </div>
                                       </div>
-                                    </>
-                                  ) : (
-                                    <div className="flex items-center justify-center h-full">
-                                      <div className="w-8 h-1 rounded-full bg-border/50"></div>
-                                    </div>
-                                  )}
-                                </div>
+                                    ))}
+                                  </div>
+                                )}
                               </td>
                             );
                           })}

@@ -9,7 +9,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { getAssignmentDetails, submitAssignment, getStudents } from "@/lib/api";
 import type { Assignment, AssignmentSubmission } from "@/types";
 import { Loader2, Calendar, FileText, Download, CheckCircle2, Clock, Link as LinkIcon, AlertCircle, UploadCloud, MessageSquare, Award } from "lucide-react";
-import { cn } from "@/lib/utils";
+import { cn, isPastDeadline } from "@/lib/utils";
 import { useAuth } from "@/contexts/AuthContext";
 import { toast } from "sonner";
 
@@ -32,6 +32,10 @@ export function StudentAssignmentDetailsDialog({
     const [loading, setLoading] = useState(false);
     const [assignment, setAssignment] = useState<Assignment | null>(null);
     const [submission, setSubmission] = useState<AssignmentSubmission | null>(null);
+    // Parents: every child of theirs in this class (e.g. twins) and each one's submission
+    const [kids, setKids] = useState<{ id: string; name: string }[]>([]);
+    const [allSubs, setAllSubs] = useState<AssignmentSubmission[]>([]);
+    const [selectedKidId, setSelectedKidId] = useState<string | null>(null);
 
     const [gdriveLink, setGdriveLink] = useState("");
     const [submissionText, setSubmissionText] = useState("");
@@ -54,16 +58,27 @@ export function StudentAssignmentDetailsDialog({
         try {
             const response = await getAssignmentDetails(assignmentId);
             if (response.success && response.data) {
-                setAssignment(response.data.assignment);
+                const asg = response.data.assignment;
+                setAssignment(asg);
                 const subs = response.data.submissions || [];
                 if (isStudent) {
                     // The backend returns only this student's submission when requested by a student
                     setSubmission(subs[0] || null);
                 } else if (isParent) {
-                    // Backend returns all submissions for non-students; keep only this parent's child's
+                    // The backend returns only this parent's children's submissions; list every child
+                    // in this class (twins), including ones who haven't submitted yet
                     const kidsRes = await getStudents({ limit: '100' });
-                    const kidIds = new Set((kidsRes.data?.students ?? []).map(s => s.id));
-                    setSubmission(subs.find(s => kidIds.has(s.student_id)) || null);
+                    const classKids = (kidsRes.data?.students ?? [])
+                        .filter(s => s.class_id === asg.class_id)
+                        .map(s => ({ id: s.id, name: s.name }));
+                    for (const s of subs) {
+                        if (!classKids.some(k => k.id === s.student_id)) classKids.push({ id: s.student_id, name: s.student_name || "Child" });
+                    }
+                    const keep = classKids.find(k => k.id === selectedKidId)?.id ?? classKids[0]?.id ?? null;
+                    setKids(classKids);
+                    setAllSubs(subs);
+                    setSelectedKidId(keep);
+                    setSubmission(subs.find(s => s.student_id === keep) || null);
                 } else {
                     setSubmission(null);
                 }
@@ -107,7 +122,7 @@ export function StudentAssignmentDetailsDialog({
         }
     };
 
-    const isOverdue = assignment ? new Date(assignment.due_date).getTime() < Date.now() : false;
+    const isOverdue = assignment ? isPastDeadline(assignment.due_date) : false;
 
     return (
         <Dialog open={open} onOpenChange={onOpenChange}>
@@ -196,6 +211,35 @@ export function StudentAssignmentDetailsDialog({
                                     <UploadCloud className="w-4 h-4 text-primary" /> Submission Portal
                                 </Label>
                             </div>
+
+                            {/* Parent with more than one child in this class: each child's status; tap to see theirs */}
+                            {isParent && kids.length > 1 && (
+                                <div className="mb-6 space-y-2">
+                                    <Label className="text-xs font-semibold text-muted-foreground">Your children in this class</Label>
+                                    {kids.map(kid => {
+                                        const sub = allSubs.find(s => s.student_id === kid.id);
+                                        const st = !sub
+                                            ? { label: "Not submitted", cls: isOverdue ? "bg-red-500/10 text-red-600 border-red-500/20" : "bg-muted text-muted-foreground border-border/50" }
+                                            : sub.marks_obtained !== null && sub.marks_obtained !== undefined
+                                                ? { label: `Graded ${sub.marks_obtained}/${assignment.total_marks}`, cls: "bg-amber-500/10 text-amber-700 dark:text-amber-400 border-amber-500/20" }
+                                                : { label: sub.is_late ? "Submitted (late)" : "Submitted", cls: "bg-emerald-500/10 text-emerald-600 border-emerald-500/20" };
+                                        return (
+                                            <button
+                                                key={kid.id}
+                                                type="button"
+                                                onClick={() => { setSelectedKidId(kid.id); setSubmission(sub || null); }}
+                                                className={cn(
+                                                    "w-full flex items-center justify-between gap-3 p-3 rounded-lg border text-left transition-colors",
+                                                    kid.id === selectedKidId ? "border-primary/40 bg-primary/5" : "border-border/50 hover:bg-muted/30"
+                                                )}
+                                            >
+                                                <span className="text-sm font-semibold truncate">{kid.name}</span>
+                                                <Badge variant="outline" className={cn("shadow-none shrink-0", st.cls)}>{st.label}</Badge>
+                                            </button>
+                                        );
+                                    })}
+                                </div>
+                            )}
 
                             {submission ? (
                                 /* ALREADY SUBMITTED STATE */
@@ -313,7 +357,7 @@ export function StudentAssignmentDetailsDialog({
                                                             value={gdriveLink}
                                                             onChange={(e) => {
                                                                 setGdriveLink(e.target.value);
-                                                                if (linkError) validateGdriveLink(e.target.value) && setLinkError("");
+                                                                if (linkError && validateGdriveLink(e.target.value)) setLinkError("");
                                                             }}
                                                             className={cn(
                                                                 "pl-14 h-12 bg-muted/30 border-border/50 transition-all rounded-xl focus-visible:ring-primary/20",

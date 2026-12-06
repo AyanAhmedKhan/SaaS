@@ -17,7 +17,7 @@ function instructions() {
     `   (If the office doesn't have your date of birth: first name + father's first name, e.g. rahulsuresh)`,
     `4. You will be asked to set your own new password. Remember it.`,
     ``,
-    `Parents: choose "Parent", Login ID = parent email, same first-time password as your child.`,
+    `Parents: choose "Parent", Login ID = parent email. The office gives you your own first-time password.`,
     `Forgot your password? Ask the office to reset it.`,
   ].join("\n");
 }
@@ -53,7 +53,12 @@ export function StudentLoginHelp() {
           </div>
           <div className="rounded-lg border p-3 space-y-1.5">
             <p className="font-medium">Parents</p>
-            <p><span className="text-muted-foreground">Login ID:</span> the parent email saved for the student; same first password as the child.</p>
+            <p><span className="text-muted-foreground">Login ID:</span> the parent email saved for the student.</p>
+            <p>
+              <span className="text-muted-foreground">First password:</span> a separate one the app creates (e.g. <span className="font-mono">Sure@4821</span>), shown when you add the student or use the parent's <span className="font-medium">Login &amp; Password</span>.
+              Parents don't share the child's password, so a child can't sign in as the parent.
+            </p>
+            <p className="text-xs text-muted-foreground">Brothers and sisters with the same parent email share one parent login.</p>
           </div>
           <ul className="list-disc pl-5 text-xs text-muted-foreground space-y-1">
             <li>At the first login everyone must set their own new password.</li>

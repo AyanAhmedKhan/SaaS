@@ -10,10 +10,16 @@ import { analyzeStudent } from "@/lib/api";
 interface AIInsightData {
   attendance: number;
   avgScore: number;
+  /** Percentage of assignments submitted; pass a negative number when there are no assignments */
   assignmentCompletion: number;
-  recentTrend: "improving" | "declining" | "stable";
+  /** Omit when there aren't enough exams to tell */
+  recentTrend?: "improving" | "declining" | "stable";
   topSubject?: string;
   weakSubject?: string;
+  /** false when no attendance has been recorded yet (defaults to true) */
+  hasAttendance?: boolean;
+  /** false when there are no exam results yet (defaults to true) */
+  hasExams?: boolean;
 }
 
 interface AIInsightCardProps {
@@ -23,39 +29,30 @@ interface AIInsightCardProps {
   studentId?: string;
 }
 
+/**
+ * Trend from exam percentages ordered newest first: compares the newer half with the older half.
+ * Returns undefined when there are fewer than two exams.
+ */
+// eslint-disable-next-line react-refresh/only-export-components
+export function examTrend(percentsNewestFirst: number[]): AIInsightData["recentTrend"] {
+  if (percentsNewestFirst.length < 2) return undefined;
+  const half = Math.ceil(percentsNewestFirst.length / 2);
+  const avg = (xs: number[]) => xs.reduce((s, x) => s + x, 0) / xs.length;
+  const diff = avg(percentsNewestFirst.slice(0, half)) - avg(percentsNewestFirst.slice(half));
+  if (diff > 5) return "improving";
+  if (diff < -5) return "declining";
+  return "stable";
+}
+
+/** A real subject name (not empty and not the "—" placeholder) */
+function isSubject(name?: string): name is string {
+  return !!name && name.trim() !== "" && name !== "—";
+}
+
 function generateSummary(data: AIInsightData, role: string): string {
   const { attendance, avgScore, assignmentCompletion, recentTrend, topSubject, weakSubject } = data;
-
-  const attendanceNote =
-    attendance >= 90
-      ? "Attendance is strong and consistent."
-      : attendance >= 75
-        ? "Attendance is acceptable but has room for improvement."
-        : "Attendance is below expectations and needs immediate attention.";
-
-  const scoreNote =
-    avgScore >= 80
-      ? `Academic performance is solid with an average score of ${avgScore}%.`
-      : avgScore >= 60
-        ? `Average score of ${avgScore}% indicates moderate performance that could benefit from focused revision.`
-        : `Average score of ${avgScore}% signals a need for academic intervention and support.`;
-
-  const trendNote =
-    recentTrend === "improving"
-      ? "Recent exam results show an upward trend."
-      : recentTrend === "declining"
-        ? "Recent results indicate a declining trend that should be addressed."
-        : "Recent performance has remained stable.";
-
-  const subjectNote =
-    topSubject && weakSubject
-      ? `${topSubject} stands out as the strongest subject, while ${weakSubject} may need additional focus.`
-      : "";
-
-  const assignmentNote =
-    assignmentCompletion >= 90 || assignmentCompletion < 0 // < 0 = not available
-      ? ""
-      : ` Assignment completion is at ${assignmentCompletion}%, which could impact overall grades.`;
+  const hasAttendance = data.hasAttendance !== false;
+  const hasExams = data.hasExams !== false;
 
   const rolePrefix =
     role === "parent"
@@ -66,7 +63,48 @@ function generateSummary(data: AIInsightData, role: string): string {
           ? "Institution-wide summary: "
           : "";
 
-  return `${rolePrefix}${attendanceNote} ${scoreNote} ${trendNote}${subjectNote ? " " + subjectNote : ""}${assignmentNote}`;
+  if (!hasAttendance && !hasExams) {
+    return `${rolePrefix}No records yet. Insights will appear here once attendance and exam results are recorded.`;
+  }
+
+  const attendanceNote = !hasAttendance
+    ? "No attendance has been recorded yet."
+    : attendance >= 90
+      ? "Attendance is strong and consistent."
+      : attendance >= 75
+        ? "Attendance is acceptable but has room for improvement."
+        : "Attendance is below expectations and needs immediate attention.";
+
+  const scoreNote = !hasExams
+    ? "No exam results yet."
+    : avgScore >= 80
+      ? `Academic performance is solid with an average score of ${avgScore}%.`
+      : avgScore >= 60
+        ? `Average score of ${avgScore}% indicates moderate performance that could benefit from focused revision.`
+        : `Average score of ${avgScore}% signals a need for academic intervention and support.`;
+
+  const trendNote = !hasExams || !recentTrend
+    ? ""
+    : recentTrend === "improving"
+      ? " Recent exam results show an upward trend."
+      : recentTrend === "declining"
+        ? " Recent results indicate a declining trend that should be addressed."
+        : " Recent performance has remained stable.";
+
+  const subjectNote = !hasExams
+    ? ""
+    : isSubject(topSubject) && isSubject(weakSubject) && topSubject !== weakSubject
+      ? ` ${topSubject} stands out as the strongest subject, while ${weakSubject} may need additional focus.`
+      : isSubject(topSubject)
+        ? ` ${topSubject} is the strongest subject so far.`
+        : "";
+
+  const assignmentNote =
+    assignmentCompletion >= 90 || assignmentCompletion < 0 // < 0 = not available
+      ? ""
+      : ` Assignment completion is at ${assignmentCompletion}%, which could impact overall grades.`;
+
+  return `${rolePrefix}${attendanceNote} ${scoreNote}${trendNote}${subjectNote}${assignmentNote}`;
 }
 
 function SafeBoldText({ text }: { text: string }) {
@@ -113,7 +151,8 @@ function SimpleMarkdown({ text }: { text: string }) {
 export function AIInsightCard({ data, role, showAdminToggle = false, studentId }: AIInsightCardProps) {
   const [enabled, setEnabled] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
-  const [summary, setSummary] = useState(() => generateSummary(data, role));
+  // Derived from the latest data on every render, so a dashboard refresh never leaves a stale summary
+  const summary = generateSummary(data, role);
   const [aiText, setAiText] = useState<string | null>(null);
   const [aiLoading, setAiLoading] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
@@ -121,11 +160,8 @@ export function AIInsightCard({ data, role, showAdminToggle = false, studentId }
 
   const handleRefresh = useCallback(() => {
     setIsRefreshing(true);
-    setTimeout(() => {
-      setSummary(generateSummary(data, role));
-      setIsRefreshing(false);
-    }, 800);
-  }, [data, role]);
+    setTimeout(() => setIsRefreshing(false), 800);
+  }, []);
 
   const handleGeminiAnalysis = useCallback(async () => {
     if (!studentId) return;

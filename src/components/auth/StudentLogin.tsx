@@ -38,13 +38,13 @@ export default function StudentLogin({ onBack }: StudentLoginProps) {
     try {
       const success = await login(studentId, password);
       if (success) {
-        toast.success('Welcome back!', { description: 'Logged in as Student' });
+        toast.success('Welcome back!');
         navigate('/dashboard');
       } else {
         toast.error('Login failed', { description: 'Invalid email or password' });
       }
-    } catch {
-      toast.error('An error occurred');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'An error occurred');
     } finally {
       setIsLoading(false);
     }

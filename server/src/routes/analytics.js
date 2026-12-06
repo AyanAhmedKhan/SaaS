@@ -482,7 +482,7 @@ router.get('/audit-trail', asyncHandler(async (req, res) => {
     if (entity_type) { params.push(entity_type); sql += ` AND al.entity_type=$${params.length}`; }
     if (user_id) { params.push(user_id); sql += ` AND al.user_id=$${params.length}`; }
 
-    const countSql = sql.replace(/SELECT al\.\*[\s\S]*?FROM/, 'SELECT COUNT(*) FROM');
+    const countSql = `SELECT COUNT(*) AS count FROM (${sql}) AS _c`;
     sql += ` ORDER BY al.created_at DESC LIMIT $${params.length + 1} OFFSET $${params.length + 2}`;
     params.push(parseInt(limit), offset);
 

@@ -22,7 +22,7 @@ import {
   GraduationCap, LayoutDashboard, Building2, Brain, RefreshCw, Search,
   Users, School, UserCheck, ClipboardList, ChevronRight
 } from "lucide-react";
-import { getExamResults, getPerformanceTrend, getExams, getClasses, getClassSummary, getAiInsights, getFeeSummary } from "@/lib/api";
+import { api, getExamResults, getPerformanceTrend, getExams, getClasses, getClassSummary, getAiInsights, getFeeSummary } from "@/lib/api";
 import {
   generateProgressReportPDF,
   generateExamReportPDF,
@@ -150,11 +150,15 @@ function getRoleConfig(role: string) {
 
 /* ========================================== */
 export default function Reports() {
-  const { user, isRole } = useAuth();
-
-  // ── Students see their own clean stats view, no heavy admin reports ──
+  const { isRole } = useAuth();
+  // Students see their own clean stats view, no heavy admin reports.
+  // Kept as a separate component so hooks below always run in the same order.
   if (isRole('student')) return <StudentReports />;
+  return <StaffReports />;
+}
 
+function StaffReports() {
+  const { user, isRole } = useAuth();
 
   const [results, setResults] = useState<ResultRow[]>([]);
   const [trend, setTrend] = useState<TrendRow[]>([]);
@@ -178,6 +182,7 @@ export default function Reports() {
   const isStudentOrParent = isRole('student', 'parent');
   const isParent = isRole('parent');
   const canDownloadReports = !isParent; // Parents cannot generate/download reports
+  const canUseAi = isAdmin; // the AI insights endpoint only accepts institute_admin / super_admin
   const showClassFilter = isStaff;
   const showClassSummary = isStaff;
   const cfg = getRoleConfig(role);
@@ -264,36 +269,40 @@ export default function Reports() {
   useEffect(() => { fetchData(); }, [fetchData]);
 
   /* ---- derived stats ---- */
+  // Subjects from every trend row (not just the first exam's)
   const subjects = useMemo(() => {
-    if (trend.length === 0) return [] as string[];
-    return Object.keys(trend[0]).filter(k => k !== 'exam' && k !== 'average');
+    const set = new Set<string>();
+    trend.forEach(row => Object.keys(row).forEach(k => { if (k !== 'exam' && k !== 'average') set.add(k); }));
+    return Array.from(set);
   }, [trend]);
+
+  // Each subject's most recent score: the last trend row that actually has a value for it (0 counts)
+  const latestSubjectScores = useMemo(() => {
+    const out: { name: string; score: number }[] = [];
+    subjects.forEach(s => {
+      for (let i = trend.length - 1; i >= 0; i--) {
+        const raw = trend[i][s];
+        if (raw === null || raw === undefined || raw === '') continue;
+        const v = Number(raw);
+        if (Number.isFinite(v)) { out.push({ name: s, score: v }); break; }
+      }
+    });
+    return out;
+  }, [trend, subjects]);
 
   const latestAvg = trend.length > 0 ? trend[trend.length - 1].average : 0;
   const prevAvg = trend.length > 1 ? trend[trend.length - 2].average : latestAvg;
   const avgDelta = latestAvg - prevAvg;
 
   const bestSubject = useMemo(() => {
-    if (trend.length === 0 || subjects.length === 0) return { name: "Pending", score: 0 };
-    const last = trend[trend.length - 1];
-    let best = { name: subjects[0], score: Number(last[subjects[0]]) || 0 };
-    for (const s of subjects) {
-      const v = Number(last[s]) || 0;
-      if (v > best.score) best = { name: s, score: v };
-    }
-    return best;
-  }, [trend, subjects]);
+    if (latestSubjectScores.length === 0) return { name: "Pending", score: 0 };
+    return latestSubjectScores.reduce((best, s) => (s.score > best.score ? s : best));
+  }, [latestSubjectScores]);
 
   const weakestSubject = useMemo(() => {
-    if (trend.length === 0 || subjects.length === 0) return { name: "Pending", score: 0 };
-    const last = trend[trend.length - 1];
-    let worst = { name: subjects[0], score: Number(last[subjects[0]]) || 100 };
-    for (const s of subjects) {
-      const v = Number(last[s]) || 100;
-      if (v < worst.score) worst = { name: s, score: v };
-    }
-    return worst;
-  }, [trend, subjects]);
+    if (latestSubjectScores.length === 0) return { name: "Pending", score: 0 };
+    return latestSubjectScores.reduce((worst, s) => (s.score < worst.score ? s : worst));
+  }, [latestSubjectScores]);
 
   const trendChartConfig = useMemo(() => {
     const c: Record<string, { label: string; color: string }> = {};
@@ -302,11 +311,10 @@ export default function Reports() {
     return c;
   }, [subjects]);
 
-  const radarData = useMemo(() => {
-    if (trend.length === 0) return [];
-    const last = trend[trend.length - 1];
-    return subjects.map(s => ({ subject: s, score: Number(last[s]) || 0, fullMark: 100 }));
-  }, [trend, subjects]);
+  const radarData = useMemo(
+    () => latestSubjectScores.map(s => ({ subject: s.name, score: s.score, fullMark: 100 })),
+    [latestSubjectScores]
+  );
 
   /* Grade distribution for staff */
   const gradeDistribution = useMemo(() => {
@@ -358,7 +366,7 @@ export default function Reports() {
               {isSuperAdmin && (
                 <InstituteSelector selectedInstituteId={selectedInstituteId} onSelectInstitute={handleInstituteSelect} />
               )}
-              {(!isSuperAdmin || selectedInstituteId) && (
+              {canUseAi && (!isSuperAdmin || selectedInstituteId) && (
                 <Button onClick={() => { setActiveTab("ai-analysis"); if (!aiAnalysis) runAiInsights(); }} className={cn("shadow-lg transition-transform hover:scale-105 active:scale-95", cfg.btnCls)}>
                   <Sparkles className="h-4 w-4 mr-2" /> Generate AI Summary
                 </Button>
@@ -569,10 +577,12 @@ export default function Reports() {
                         <Download className="w-4 h-4 mr-2" /> {isRole('student') ? 'My Reports' : 'Download Reports'}
                       </TabsTrigger>
                     )}
-                    <TabsTrigger value="ai-analysis" className="rounded-lg data-[state=active]:bg-background data-[state=active]:shadow-sm py-2.5 px-4 relative">
-                      <Brain className="w-4 h-4 mr-2 text-primary" /> AI Analysis
-                      <span className="ml-1.5 text-[9px] font-bold uppercase tracking-wider text-primary bg-primary/10 px-1.5 py-0.5 rounded-full">Gemini</span>
-                    </TabsTrigger>
+                    {canUseAi && (
+                      <TabsTrigger value="ai-analysis" className="rounded-lg data-[state=active]:bg-background data-[state=active]:shadow-sm py-2.5 px-4 relative">
+                        <Brain className="w-4 h-4 mr-2 text-primary" /> AI Analysis
+                        <span className="ml-1.5 text-[9px] font-bold uppercase tracking-wider text-primary bg-primary/10 px-1.5 py-0.5 rounded-full">Gemini</span>
+                      </TabsTrigger>
+                    )}
                   </TabsList>
 
                   {/* ═══ PERFORMANCE TAB ═══ */}
@@ -881,7 +891,10 @@ export default function Reports() {
                                         instituteName: user?.institute?.name || BRAND.name,
                                       });
                                     } else if (report.type === 'fee') {
-                                      const feeRes = await getFeeSummary();
+                                      // super admin: ask for the selected institute (getFeeSummary() takes no params)
+                                      const feeRes = isSuperAdmin && selectedInstituteId
+                                        ? await api.get<{ feeSummary: unknown[] }>('/reports/fee-summary', instParams)
+                                        : await getFeeSummary();
                                       const feeSummary = (feeRes?.data as { feeSummary?: FeeSummaryRow[] })?.feeSummary || [];
                                       generateFeeSummaryPDF({
                                         feeSummary,
@@ -908,7 +921,8 @@ export default function Reports() {
                     </TabsContent>
                   )}
 
-                  {/* ═══ AI ANALYSIS TAB ═══ */}
+                  {/* ═══ AI ANALYSIS TAB (admins only — the AI insights API is admin-only) ═══ */}
+                  {canUseAi && (
                   <TabsContent value="ai-analysis" className="space-y-6 animate-in fade-in slide-in-from-bottom-4 duration-500">
                     <Card className="shadow-xl bg-card/40 backdrop-blur border-primary/20 overflow-hidden">
                       <div className="h-1 w-full bg-gradient-to-r from-violet-500 via-primary to-blue-500" />
@@ -1015,6 +1029,7 @@ export default function Reports() {
                       </CardContent>
                     </Card>
                   </TabsContent>
+                  )}
                 </Tabs>
               </>
             )}

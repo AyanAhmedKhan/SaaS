@@ -2,7 +2,7 @@ import { Router } from 'express';
 import bcrypt from 'bcryptjs';
 import { randomUUID, randomBytes } from 'crypto';
 import { query, getClient } from '../db/connection.js';
-import { generateToken, generateRefreshToken, authenticate, authorize, logAudit } from '../middleware/auth.js';
+import { generateToken, generateRefreshToken, authenticate, authorize, logAudit, forgetUserStatus } from '../middleware/auth.js';
 import { AppError, asyncHandler } from '../middleware/errorHandler.js';
 import { sendPasswordResetEmail, sendWelcomeEmail, logEmailNotification } from '../services/email.js';
 import { sendPasswordResetWhatsApp, logWhatsAppNotification } from '../services/whatsapp.js';
@@ -328,6 +328,7 @@ router.post('/change-password', authenticate, asyncHandler(async (req, res) => {
 
     const newHash = await bcrypt.hash(newPassword, 12);
     await query('UPDATE users SET password_hash = $1, must_change_password = false, updated_at = NOW() WHERE id = $2', [newHash, req.user.id]);
+    forgetUserStatus(req.user.id);
 
     await logAudit({
         instituteId: req.instituteId,
@@ -496,7 +497,7 @@ router.put('/notification-preferences', authenticate, asyncHandler(async (req, r
     }
     if (phone !== undefined) {
         updates.push(`phone = $${idx++}`);
-        values.push(phone);
+        values.push(String(phone || '').trim() || null);
     }
 
     if (updates.length === 0) {

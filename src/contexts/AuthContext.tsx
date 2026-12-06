@@ -62,15 +62,32 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           return;
         }
 
-        const response = await getMeApi();
-        if (response.success && response.data?.user) {
-          setUser(normalizeAuthUser(response.data.user as AuthUser));
-        } else {
-          api.clearToken();
+        // The free server can take ~1 minute to wake up: retry network/5xx errors
+        // instead of throwing the saved login away.
+        const delays = [2000, 4000, 8000, 15000, 30000];
+        for (let attempt = 0; ; attempt++) {
+          try {
+            const response = await getMeApi();
+            if (response.success && response.data?.user) {
+              setUser(normalizeAuthUser(response.data.user as AuthUser));
+            } else {
+              api.clearToken();
+            }
+            break;
+          } catch (error) {
+            const status = (error as { status?: number })?.status ?? 0;
+            const temporary = status === 0 || status >= 500;
+            if (temporary && attempt < delays.length) {
+              await new Promise(r => setTimeout(r, delays[attempt]));
+              continue;
+            }
+            console.error('[AUTH] Failed to restore session:', error);
+            if (!temporary) api.clearToken();
+            break;
+          }
         }
       } catch (error) {
         console.error('[AUTH] Failed to restore session:', error);
-        api.clearToken();
       } finally {
         setIsLoading(false);
       }
@@ -91,6 +108,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       return false;
     } catch (error) {
       console.error('[AUTH] Login error:', error);
+      // Wrong email/password → false. Server asleep, offline or rate-limited → let the form show why.
+      const status = (error as { status?: number })?.status ?? 0;
+      if (status === 0 || status === 429 || status >= 500) throw error;
       return false;
     }
   };
@@ -119,6 +139,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     } finally {
       setUser(null);
     }
+  }, []);
+
+  // The API client gave up on the session (refresh failed): go back to the login page
+  useEffect(() => {
+    const onExpired = () => setUser(null);
+    window.addEventListener('auth:session-expired', onExpired);
+    return () => window.removeEventListener('auth:session-expired', onExpired);
   }, []);
 
   // Auto-logout after 30 minutes of inactivity

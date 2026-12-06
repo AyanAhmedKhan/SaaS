@@ -25,7 +25,9 @@ interface GroupedUnit {
 }
 
 interface GroupedSubject {
+  key: string;
   subjectName: string;
+  className: string;
   units: GroupedUnit[];
   completed: number;
   total: number;
@@ -128,17 +130,24 @@ export default function Syllabus() {
 
   useEffect(() => { fetchData(); }, [fetchData]);
 
-  // Group flat entries into subjects → units → topics
+  // More than one class on screen (e.g. a parent with two children, or "All Classes"):
+  // keep each class's subjects apart instead of merging same-named subjects.
+  const multiClass = useMemo(() => new Set(entries.map(e => e.class_id)).size > 1, [entries]);
+
+  // Group flat entries into (class +) subject → units → topics
   const grouped: GroupedSubject[] = useMemo(() => {
     const subjectMap = new Map<string, SyllabusEntry[]>();
     entries.forEach(e => {
-      const key = e.subject_name || "Unknown Subject";
+      const key = `${e.class_id}::${e.subject_id || e.subject_name || "unknown"}`;
       const arr = subjectMap.get(key) || [];
       arr.push(e);
       subjectMap.set(key, arr);
     });
 
-    return Array.from(subjectMap.entries()).map(([subjectName, subEntries]) => {
+    return Array.from(subjectMap.entries()).map(([key, subEntries]) => {
+      const first = subEntries[0];
+      const subjectName = first.subject_name || "Unknown Subject";
+      const className = [first.class_name, first.section].filter(Boolean).join(" ");
       const unitMap = new Map<string, SyllabusEntry[]>();
       subEntries.forEach(e => {
         const uKey = e.unit_name || "General";
@@ -153,7 +162,7 @@ export default function Syllabus() {
       }));
 
       const completed = subEntries.filter(e => e.status === "completed").length;
-      return { subjectName, units, completed, total: subEntries.length };
+      return { key, subjectName, className, units, completed, total: subEntries.length };
     });
   }, [entries]);
 
@@ -275,7 +284,7 @@ export default function Syllabus() {
                 const progress = subject.total > 0 ? Math.round((subject.completed / subject.total) * 100) : 0;
 
                 return (
-                  <Card key={subject.subjectName} className="shadow-card overflow-hidden border-border/40">
+                  <Card key={subject.key} className="shadow-card overflow-hidden border-border/40">
                     <CardHeader className="pb-3">
                       <div className="flex items-center justify-between">
                         <div className="flex items-center gap-3">
@@ -283,7 +292,12 @@ export default function Syllabus() {
                             <BookOpen className="h-4 w-4 text-primary" />
                           </div>
                           <div>
-                            <CardTitle className="text-lg">{subject.subjectName}</CardTitle>
+                            <CardTitle className="text-lg flex items-center gap-2 flex-wrap">
+                              {subject.subjectName}
+                              {multiClass && subject.className && (
+                                <Badge variant="secondary" className="text-xs font-semibold">{subject.className}</Badge>
+                              )}
+                            </CardTitle>
                             <p className="text-sm text-muted-foreground">
                               {subject.completed}/{subject.total} topics • {progress}% complete
                             </p>
@@ -304,7 +318,7 @@ export default function Syllabus() {
                           const inProgressTopics = unit.topics.filter(t => t.status === 'in_progress').length;
 
                           return (
-                            <AccordionItem key={uIdx} value={`${subject.subjectName}-${uIdx}`} className="border-b-0">
+                            <AccordionItem key={uIdx} value={`${subject.key}-${uIdx}`} className="border-b-0">
                               <AccordionTrigger className="hover:no-underline py-3 text-left">
                                 <div className="flex items-center gap-3 flex-1 mr-4">
                                   <div className={`h-2 w-2 rounded-full ${completedTopics === unit.topics.length

@@ -26,8 +26,8 @@ interface TeacherScheduleDialogProps {
     onOpenChange: (open: boolean) => void;
 }
 
-const DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
-const DAY_SHORT = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+// day_of_week convention: 0 = Monday ... 6 = Sunday
+const DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
 
 const PERIOD_COLORS = [
     "from-blue-500/10 to-blue-600/10 border-blue-500/20",
@@ -173,7 +173,7 @@ export function TeacherScheduleDialog({
                                     <div key={dayNum}>
                                         <div className="flex items-center gap-2 mb-2">
                                             <span className="text-xs font-bold uppercase tracking-wider text-muted-foreground/80 bg-muted/50 px-2.5 py-1 rounded-md">
-                                                {DAYS[dayNum - 1] || `Day ${dayNum}`}
+                                                {DAYS[dayNum] || `Day ${dayNum}`}
                                             </span>
                                             <span className="text-[10px] text-muted-foreground">
                                                 {byDay[dayNum].length} period

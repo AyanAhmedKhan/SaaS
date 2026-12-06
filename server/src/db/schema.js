@@ -665,6 +665,9 @@ export async function createSchema() {
       'CREATE INDEX IF NOT EXISTS idx_exam_results_exam ON exam_results(exam_id)',
       'CREATE INDEX IF NOT EXISTS idx_fee_payments_student ON fee_payments(student_id)',
       'CREATE INDEX IF NOT EXISTS idx_fee_payments_status ON fee_payments(institute_id, status)',
+      'CREATE INDEX IF NOT EXISTS idx_fee_payments_student_fee ON fee_payments(student_id, fee_structure_id)',
+      'CREATE INDEX IF NOT EXISTS idx_fee_payments_paid_date ON fee_payments(institute_id, paid_date DESC, created_at DESC)',
+      'CREATE INDEX IF NOT EXISTS idx_fee_payments_structure ON fee_payments(fee_structure_id)',
       'CREATE INDEX IF NOT EXISTS idx_notices_institute ON notices(institute_id)',
       'CREATE INDEX IF NOT EXISTS idx_notices_created ON notices(created_at DESC)',
       'CREATE INDEX IF NOT EXISTS idx_timetable_class ON timetable(class_id, day_of_week)',
@@ -693,6 +696,17 @@ export async function createSchema() {
     for (const idx of indexes) {
       await query(idx);
     }
+
+    // Receipt numbers are unique per institute. Wrapped so that old duplicate receipt
+    // numbers (typed by hand before auto-numbering) can't stop the server from starting.
+    await query(`
+      DO $$ BEGIN
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_fee_payments_receipt_unique
+          ON fee_payments(institute_id, receipt_number) WHERE receipt_number IS NOT NULL;
+      EXCEPTION WHEN others THEN
+        RAISE NOTICE 'idx_fee_payments_receipt_unique not created: %', SQLERRM;
+      END $$;
+    `);
 
     // ── AUTO-UPDATE updated_at TRIGGER ──
     await query(`

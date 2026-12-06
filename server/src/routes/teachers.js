@@ -13,7 +13,7 @@ router.get('/', asyncHandler(async (req, res) => {
     const { search, status } = req.query;
 
     let sql = `SELECT t.*, 
-               (SELECT json_agg(json_build_object('class_id', ta.class_id, 'subject_id', ta.subject_id, 'is_class_teacher', ta.is_class_teacher, 'class_name', c.name, 'section', c.section, 'subject_name', sub.name))
+               (SELECT json_agg(json_build_object('id', ta.id, 'class_id', ta.class_id, 'subject_id', ta.subject_id, 'is_class_teacher', ta.is_class_teacher, 'class_name', c.name, 'section', c.section, 'subject_name', sub.name))
                 FROM teacher_assignments ta 
                 JOIN classes c ON ta.class_id = c.id 
                 JOIN subjects sub ON ta.subject_id = sub.id
@@ -25,10 +25,11 @@ router.get('/', asyncHandler(async (req, res) => {
         params.push(`%${search}%`);
         sql += ` AND (t.name ILIKE $${params.length} OR t.email ILIKE $${params.length} OR t.subject_specialization ILIKE $${params.length})`;
     }
+    // status=all → every status; no status → active only (what other screens expect)
     if (status && status !== 'all') {
         params.push(status);
         sql += ` AND t.status = $${params.length}`;
-    } else {
+    } else if (!status) {
         sql += ` AND t.status = 'active'`;
     }
 
@@ -169,9 +170,10 @@ router.post('/:id/assign', authorize('institute_admin', 'super_admin'), asyncHan
     );
     if (!owned.rows[0].cls || !owned.rows[0].sub) throw new AppError('Class or subject not found', 404);
 
-    const ayResult = await query('SELECT id FROM academic_years WHERE institute_id = $1 AND is_current = true', [teacher.rows[0].institute_id]);
-    const ayId = ayResult.rows[0]?.id;
-    if (!ayId) throw new AppError('No current academic year', 404);
+    // Use the class's academic year so the assignment matches that class (and the upsert finds it)
+    const ayResult = await query('SELECT academic_year_id FROM classes WHERE id = $1', [class_id]);
+    const ayId = ayResult.rows[0]?.academic_year_id;
+    if (!ayId) throw new AppError('This class has no academic year', 400);
 
     const { randomUUID } = await import('crypto');
     await query(
@@ -199,6 +201,34 @@ router.post('/:id/assign', authorize('institute_admin', 'super_admin'), asyncHan
     }
 
     res.json({ success: true, message: 'Teacher assigned' });
+}));
+
+// DELETE /api/teachers/:id/assign/:assignmentId — remove one class/subject assignment
+router.delete('/:id/assign/:assignmentId', authorize('institute_admin', 'super_admin'), asyncHandler(async (req, res) => {
+    const found = await query(
+        `SELECT ta.*, t.institute_id AS teacher_institute FROM teacher_assignments ta
+         JOIN teachers t ON t.id = ta.teacher_id
+         WHERE ta.id = $1 AND ta.teacher_id = $2`,
+        [req.params.assignmentId, req.params.id]
+    );
+    const row = found.rows[0];
+    if (!row) throw new AppError('Assignment not found', 404);
+    if (req.user.role !== 'super_admin' && row.teacher_institute !== req.instituteId) {
+        throw new AppError('Access denied', 403);
+    }
+
+    await query('DELETE FROM teacher_assignments WHERE id = $1', [row.id]);
+    // Stop showing them as the class teacher if no class-teacher assignment is left for that class
+    const stillClassTeacher = await query(
+        'SELECT 1 FROM teacher_assignments WHERE teacher_id = $1 AND class_id = $2 AND is_class_teacher = true LIMIT 1',
+        [req.params.id, row.class_id]
+    );
+    if (!stillClassTeacher.rows[0]) {
+        await query('UPDATE classes SET class_teacher_id = NULL WHERE id = $1 AND class_teacher_id = $2', [row.class_id, req.params.id]);
+    }
+    await query('UPDATE class_subjects SET teacher_id = NULL WHERE class_id = $1 AND subject_id = $2 AND teacher_id = $3', [row.class_id, row.subject_id, req.params.id]);
+
+    res.json({ success: true, message: 'Assignment removed' });
 }));
 
 // POST /api/teachers/:id/login — create the teacher's login or set a new password.
@@ -246,8 +276,8 @@ router.post('/:id/login', authorize('institute_admin', 'super_admin'), asyncHand
 }));
 
 // DELETE /api/teachers/:id (soft delete; needs the admin's password)
-// The teacher record is kept for history (remarks, timetable), but the login is
-// disabled and the teacher is removed from every class/subject assignment.
+// The teacher record is kept for history (remarks), but the login is disabled and
+// the teacher is removed from every class/subject assignment and timetable period.
 router.delete('/:id', authorize('institute_admin', 'super_admin'), requirePasswordConfirmation, asyncHandler(async (req, res) => {
     const { rows } = await query('SELECT * FROM teachers WHERE id = $1', [req.params.id]);
     if (!rows[0]) throw new AppError('Teacher not found', 404);
@@ -262,6 +292,8 @@ router.delete('/:id', authorize('institute_admin', 'super_admin'), requirePasswo
     await query('DELETE FROM teacher_assignments WHERE teacher_id = $1', [req.params.id]);
     await query('UPDATE classes SET class_teacher_id = NULL WHERE class_teacher_id = $1', [req.params.id]);
     await query('UPDATE class_subjects SET teacher_id = NULL WHERE teacher_id = $1', [req.params.id]);
+    // Periods stay on the timetable but show no teacher until someone else is picked
+    await query('UPDATE timetable SET teacher_id = NULL, updated_at = NOW() WHERE teacher_id = $1', [req.params.id]);
 
     await logAudit({ instituteId: rows[0].institute_id, userId: req.user.id, action: 'deactivate', entityType: 'teacher', entityId: req.params.id, req });
 

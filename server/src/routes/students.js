@@ -34,11 +34,12 @@ function normalizeDate(v) {
 }
 
 /**
- * Give the parent a login (same password as the child) unless the parent email is
- * missing, is the student's own email, or already belongs to a non-parent account.
+ * Give the parent a login with its own generated password (not the child's, so the
+ * child can't sign in as the parent) unless the parent email is missing, is the
+ * student's own email, or already belongs to a non-parent account.
  * An existing parent login (sibling) is reused and its password is left unchanged.
  */
-async function ensureParentLogin(client, { instId, studentEmail, studentName, parent_name, parent_email, parent_phone, password }) {
+async function ensureParentLogin(client, { instId, studentEmail, studentName, parent_name, parent_email, parent_phone }) {
     if (!parent_email || parent_email.trim().toLowerCase() === String(studentEmail).trim().toLowerCase()) return null;
     const existing = await client.query(
         'SELECT id, role, email FROM users WHERE LOWER(email) = LOWER($1) AND institute_id = $2',
@@ -49,10 +50,11 @@ async function ensureParentLogin(client, { instId, studentEmail, studentName, pa
             ? { userId: existing.rows[0].id, login_id: existing.rows[0].email, password: null, existing: true }
             : null;
     }
+    const password = generatePassword(parent_name || 'Parent');
     const userId = `u_${uuid().replace(/-/g, '').substring(0, 10)}`;
     await client.query(
         'INSERT INTO users (id, institute_id, name, email, password_hash, role, phone, must_change_password) VALUES ($1, $2, $3, $4, $5, $6, $7, true)',
-        [userId, instId, parent_name || `Parent of ${studentName}`, parent_email.trim().toLowerCase(), bcrypt.hashSync(password, 12), 'parent', parent_phone || null]
+        [userId, instId, parent_name || `Parent of ${studentName}`, parent_email.trim().toLowerCase(), bcrypt.hashSync(password, 10), 'parent', parent_phone || null]
     );
     return { userId, login_id: parent_email.trim().toLowerCase(), password, existing: false };
 }
@@ -63,8 +65,10 @@ router.use(authenticate, requireInstitute);
 // GET /api/students — list with pagination, search, filter (tenant-scoped)
 router.get('/', asyncHandler(async (req, res) => {
     const instId = req.user.role === 'super_admin' ? req.query.institute_id : req.instituteId;
-    const { search, class_id, status, page = 1, limit = 50 } = req.query;
-    const offset = (parseInt(page) - 1) * parseInt(limit);
+    const { search, class_id, status } = req.query;
+    const page = Math.max(1, parseInt(req.query.page) || 1);
+    const limit = Math.min(1000, Math.max(1, parseInt(req.query.limit) || 50));
+    const offset = (page - 1) * limit;
 
     let baseWhere = 'WHERE s.institute_id = $1';
     const params = [instId];
@@ -77,21 +81,26 @@ router.get('/', asyncHandler(async (req, res) => {
         params.push(class_id);
         baseWhere += ` AND s.class_id = $${params.length}`;
     }
+    // status=all → every status; no status → active only (what other screens expect)
     if (status && status !== 'all') {
         params.push(status);
         baseWhere += ` AND s.status = $${params.length}`;
-    } else {
+    } else if (!status) {
         baseWhere += ` AND s.status = 'active'`;
     }
 
-    // For teachers, scope to their assigned classes
+    // For teachers, scope to the classes they teach: assigned, class teacher,
+    // subject teacher, or on the timetable (e.g. a period they take attendance for)
+    // (no teacher profile → no students)
     if (req.user.role === 'faculty') {
         const teacherResult = await query('SELECT id FROM teachers WHERE user_id = $1', [req.user.id]);
-        if (teacherResult.rows[0]) {
-            const teacherId = teacherResult.rows[0].id;
-            params.push(teacherId);
-            baseWhere += ` AND s.class_id IN (SELECT class_id FROM teacher_assignments WHERE teacher_id = $${params.length})`;
-        }
+        params.push(teacherResult.rows[0]?.id || null);
+        const t = `$${params.length}`;
+        baseWhere += ` AND s.class_id IN (
+            SELECT class_id FROM teacher_assignments WHERE teacher_id = ${t}
+            UNION SELECT class_id FROM timetable WHERE teacher_id = ${t}
+            UNION SELECT class_id FROM class_subjects WHERE teacher_id = ${t}
+            UNION SELECT id FROM classes WHERE class_teacher_id = ${t})`;
     }
 
     // For students, only see themselves
@@ -109,16 +118,17 @@ router.get('/', asyncHandler(async (req, res) => {
     const countResult = await query(`SELECT COUNT(*) as total FROM students s ${baseWhere}`, params);
     const total = parseInt(countResult.rows[0].total);
 
-    params.push(parseInt(limit));
+    params.push(limit);
     params.push(offset);
 
+    // s.id last so paging ("Load more") never repeats or skips a student
     const studentsResult = await query(
         `SELECT s.*, c.name as class_name, c.section as class_section, ay.name as academic_year_name
          FROM students s
          LEFT JOIN classes c ON s.class_id = c.id
          LEFT JOIN academic_years ay ON s.academic_year_id = ay.id
          ${baseWhere}
-         ORDER BY c.name, c.section, s.roll_number ASC
+         ORDER BY c.name, c.section, s.roll_number ASC, s.id
          LIMIT $${params.length - 1} OFFSET $${params.length}`,
         params
     );
@@ -128,10 +138,10 @@ router.get('/', asyncHandler(async (req, res) => {
         data: {
             students: studentsResult.rows,
             pagination: {
-                page: parseInt(page),
-                limit: parseInt(limit),
+                page,
+                limit,
                 total,
-                totalPages: Math.ceil(total / parseInt(limit)),
+                totalPages: Math.ceil(total / limit),
             },
         },
     });
@@ -177,15 +187,18 @@ router.get('/me/profile', asyncHandler(async (req, res) => {
         [student.id, instId]
     );
 
-    // Fee payment summary
+    // Fee summary from the fees that apply to the student (due so far, current academic year),
+    // same rules as the Fees page. Shared SQL lives in fees.js.
+    const { feeDuesSql, money } = await import('./fees.js');
     const feeResult = await query(
         `SELECT
             COUNT(*) AS total_fees,
-            COUNT(*) FILTER (WHERE status = 'paid') AS paid_count,
-            COUNT(*) FILTER (WHERE status = 'pending' OR status = 'overdue') AS pending_count,
-            COALESCE(SUM(amount), 0) AS total_amount,
-            COALESCE(SUM(paid_amount), 0) AS total_paid
-         FROM fee_payments WHERE student_id = $1 AND institute_id = $2`,
+            COUNT(*) FILTER (WHERE d.pending_amount <= 0) AS paid_count,
+            COUNT(*) FILTER (WHERE d.pending_amount > 0) AS pending_count,
+            ${money('COALESCE(SUM(d.amount_due), 0)')} AS total_amount,
+            ${money('COALESCE(SUM(d.total_paid), 0)')} AS total_paid,
+            ${money('COALESCE(SUM(d.pending_amount), 0)')} AS pending_amount
+         FROM (${feeDuesSql({ inst: '$2', studentWhere: 's.id = $1' })}) d`,
         [student.id, instId]
     );
 
@@ -339,8 +352,10 @@ router.post('/bulk', authorize('institute_admin', 'super_admin'), asyncHandler(a
 
         // Let the CSV name the class ("10th A", "10th-A", "10th") instead of an internal id
         const { rows: classRows } = await client.query(
-            `SELECT c.id, c.name, c.section FROM classes c JOIN academic_years ay ON ay.id = c.academic_year_id
+            `SELECT c.id, c.name, c.section, c.academic_year_id FROM classes c JOIN academic_years ay ON ay.id = c.academic_year_id
              WHERE c.institute_id = $1 AND COALESCE(ay.is_archived, false) = false`, [instId]);
+        // A student belongs to their class's academic year (falls back to the current year)
+        const classYear = new Map(classRows.map(c => [c.id, c.academic_year_id]));
         const classKey = (v) => String(v).trim().toLowerCase().replace(/[\s\-_/]+/g, ' ');
         const classLookup = new Map();
         for (const c of classRows) {
@@ -411,7 +426,7 @@ router.post('/bulk', authorize('institute_admin', 'super_admin'), asyncHandler(a
                             'INSERT INTO users (id, institute_id, name, email, password_hash, role, phone, must_change_password) VALUES ($1, $2, $3, $4, $5, $6, $7, true)',
                             [userId, instId, name, email.trim().toLowerCase(), bcrypt.hashSync(password, 10), 'student', phone || null]
                         );
-                        parentLogin = await ensureParentLogin(client, { instId, studentEmail: email, studentName: name, parent_name, parent_email, parent_phone, password });
+                        parentLogin = await ensureParentLogin(client, { instId, studentEmail: email, studentName: name, parent_name, parent_email, parent_phone });
                     }
                 }
                 await client.query(
@@ -419,7 +434,7 @@ router.post('/bulk', authorize('institute_admin', 'super_admin'), asyncHandler(a
                                             admission_date, date_of_birth, gender, address, phone, blood_group, ai_plan_enabled,
                                             parent_name, parent_email, parent_phone, user_id, parent_id)
                                             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)`,
-                    [studentId, instId, ayId, class_id || null, name, email, roll_number,
+                    [studentId, instId, classYear.get(class_id) || ayId, class_id || null, name, email, roll_number,
                                                 admission_date || null, date_of_birth || null, gender || null, address || null, phone || null, blood_group || null, ai_plan_enabled === true,
                                                 parent_name || null, parent_email || null, parent_phone || null, userId, parentLogin?.userId || null]
                 );
@@ -486,8 +501,11 @@ router.post('/', authorize('institute_admin', 'faculty', 'super_admin'), asyncHa
         await client.query('BEGIN');
 
         // Get current academic year
-        const ayResult = await client.query('SELECT id FROM academic_years WHERE institute_id = $1 AND is_current = true', [instId]);
-        if (!ayResult.rows[0]) throw new AppError('No current academic year found', 404);
+        // The student joins their class's academic year (or the current year when no class is set)
+        const ayResult = class_id
+            ? await client.query('SELECT academic_year_id AS id FROM classes WHERE id = $1 AND institute_id = $2', [class_id, instId])
+            : await client.query('SELECT id FROM academic_years WHERE institute_id = $1 AND is_current = true', [instId]);
+        if (!ayResult.rows[0]) throw new AppError(class_id ? 'Class not found' : 'No current academic year found', 404);
         const ayId = ayResult.rows[0].id;
 
         let userId = null;
@@ -505,9 +523,9 @@ router.post('/', authorize('institute_admin', 'faculty', 'super_admin'), asyncHa
             );
         }
 
-        // Parent login (same password) when parent email is given
+        // Parent login (its own generated password) when parent email is given
         const parentLogin = create_login
-            ? await ensureParentLogin(client, { instId, studentEmail: email, studentName: name, parent_name, parent_email, parent_phone, password })
+            ? await ensureParentLogin(client, { instId, studentEmail: email, studentName: name, parent_name, parent_email, parent_phone })
             : null;
         const parentUserId = parentLogin?.userId || null;
 
@@ -560,9 +578,13 @@ router.post('/', authorize('institute_admin', 'faculty', 'super_admin'), asyncHa
     }
 }));
 
-/** Create the parent's login or give it a new password; links it to the student. */
+/**
+ * Create the parent's login or give it a new password; links it to the student.
+ * A parent who already has a login through a brother/sister is only linked: their
+ * password is NOT reset (returns password: null, existing: true).
+ */
 async function setParentPassword(s, requested) {
-    const password = requested || defaultStudentPassword(s); // parent gets the child's default
+    const password = requested || generatePassword(s.parent_name || 'Parent');
     if (password.length < 8) throw new AppError('Password must be at least 8 characters', 400);
     const hash = bcrypt.hashSync(password, 12);
 
@@ -578,7 +600,11 @@ async function setParentPassword(s, requested) {
         const existing = (await query('SELECT id, role, email, name, phone FROM users WHERE LOWER(email) = LOWER($1) AND institute_id = $2', [s.parent_email.trim(), s.institute_id])).rows[0];
         if (existing && existing.role !== 'parent') throw new AppError('This parent email is already used by another (non-parent) account.', 409);
         if (existing) {
-            parent = existing;
+            await query('UPDATE students SET parent_id = $1, updated_at = NOW() WHERE id = $2', [existing.id, s.id]);
+            return {
+                role: 'parent', name: existing.name || s.parent_name || `Parent of ${s.name}`, login_id: existing.email, password: null,
+                existing: true, phone: s.parent_phone || existing.phone || null, parent_phone: null, parent_login: null,
+            };
         } else {
             const id = `u_${uuid().replace(/-/g, '').substring(0, 10)}`;
             await query(
@@ -659,7 +685,7 @@ router.post('/:id/login', authorize('institute_admin', 'super_admin'), asyncHand
         if (!s.parent_id) {
             parentLogin = await ensureParentLogin(client, {
                 instId: s.institute_id, studentEmail: s.email, studentName: s.name,
-                parent_name: s.parent_name, parent_email: s.parent_email, parent_phone: s.parent_phone, password,
+                parent_name: s.parent_name, parent_email: s.parent_email, parent_phone: s.parent_phone,
             });
             if (parentLogin) await client.query('UPDATE students SET parent_id = $1 WHERE id = $2', [parentLogin.userId, s.id]);
         } else {
@@ -708,28 +734,53 @@ router.put('/:id', authorize('institute_admin', 'faculty', 'super_admin'), async
     const { name, email, roll_number, class_id, admission_date, date_of_birth, gender, address, phone,
         parent_name, parent_email, parent_phone, blood_group, status, ai_plan_enabled } = req.body;
 
-    await query(
-        `UPDATE students SET name = $1, email = $2, roll_number = $3, class_id = $4, 
-         admission_date = $5, date_of_birth = $6, gender = $7, address = $8, phone = $9,
-         parent_name = $10, parent_email = $11, parent_phone = $12, blood_group = $13, 
-         status = $14, ai_plan_enabled = $15, updated_at = NOW() WHERE id = $16`,
-        [
-            name || e.name, email || e.email, roll_number || e.roll_number, class_id ?? e.class_id,
-            admission_date ?? e.admission_date, date_of_birth ?? e.date_of_birth, gender ?? e.gender,
-            address ?? e.address, phone ?? e.phone, parent_name ?? e.parent_name,
-            parent_email ?? e.parent_email, parent_phone ?? e.parent_phone,
-            blood_group ?? e.blood_group, status || e.status,
-            ai_plan_enabled === undefined ? e.ai_plan_enabled : ai_plan_enabled,
-            req.params.id,
-        ]
-    );
+    // Required fields: blank = unchanged. Optional fields: left out = unchanged; sent empty = cleared (NULL)
+    const keep = (v, old) => (v === undefined || v === null || String(v).trim() === '' ? old : String(v).trim());
+    const opt = (v, old) => (v === undefined ? old : (v === null || String(v).trim() === '' ? null : String(v).trim()));
+
+    // A new class must belong to this institute (and to the teacher, for faculty);
+    // the student moves to that class's academic year with it.
+    let newClassId = e.class_id, academicYearId = e.academic_year_id;
+    if (class_id !== undefined && (class_id || null) !== e.class_id) {
+        newClassId = class_id || null;
+        if (newClassId) {
+            const cls = await query('SELECT academic_year_id FROM classes WHERE id = $1 AND institute_id = $2', [newClassId, e.institute_id]);
+            if (!cls.rows[0]) throw new AppError('Class not found', 404);
+            if (req.user.role === 'faculty' && !(await checkFacultyPermission(req, newClassId, 'manage_students'))) {
+                throw new AppError('You do not have permission to move students into that class.', 403);
+            }
+            academicYearId = cls.rows[0].academic_year_id;
+        }
+    }
+
+    try {
+        await query(
+            `UPDATE students SET name = $1, email = $2, roll_number = $3, class_id = $4,
+             admission_date = $5, date_of_birth = $6, gender = $7, address = $8, phone = $9,
+             parent_name = $10, parent_email = $11, parent_phone = $12, blood_group = $13,
+             status = $14, ai_plan_enabled = $15, academic_year_id = $16, updated_at = NOW() WHERE id = $17`,
+            [
+                keep(name, e.name), keep(email, e.email), keep(roll_number, e.roll_number), newClassId,
+                opt(admission_date, e.admission_date), opt(date_of_birth, e.date_of_birth), opt(gender, e.gender),
+                opt(address, e.address), opt(phone, e.phone), opt(parent_name, e.parent_name),
+                opt(parent_email, e.parent_email), opt(parent_phone, e.parent_phone),
+                opt(blood_group, e.blood_group), status || e.status,
+                ai_plan_enabled === undefined ? e.ai_plan_enabled : ai_plan_enabled,
+                academicYearId,
+                req.params.id,
+            ]
+        );
+    } catch (err) {
+        if (err.code === '23505') throw new AppError('This roll number is already used in that class (possibly by a deleted student). Use a different roll number.', 409);
+        throw err;
+    }
 
     // Keep the student's login in step (name, email, active/inactive)
     if (e.user_id) {
         try {
             await query(
                 'UPDATE users SET name = $1, email = $2, is_active = $3, updated_at = NOW() WHERE id = $4',
-                [name || e.name, (email || e.email).trim().toLowerCase(), (status || e.status) === 'active', e.user_id]
+                [keep(name, e.name), keep(email, e.email).trim().toLowerCase(), (status || e.status) === 'active', e.user_id]
             );
         } catch (err) {
             if (err.code === '23505') throw new AppError('Student saved, but another login already uses this email, so the login email was not changed.', 409);

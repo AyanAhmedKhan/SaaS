@@ -6,7 +6,6 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Badge } from "@/components/ui/badge";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { ScrollArea } from "@/components/ui/scroll-area";
 import { Progress } from "@/components/ui/progress";
 import {
   Loader2, Save, GraduationCap, BarChart3, Users, AlertCircle,
@@ -51,13 +50,17 @@ export function ExamDetailsDialog({ examId, onOpenChange, onSuccess }: Props) {
   >({});
   const [serverMetrics, setServerMetrics] = useState<ExamMetrics | null>(null);
 
-  /* role-based edit access — admins always, teachers always (server rejects if unassigned) */
-  const canEnterMarks = isRole("super_admin", "institute_admin", "faculty");
+  /* Students and parents only see their own / their child's result plus class-level aggregates */
+  const isViewOnly = isRole("student", "parent");
+  const isParentRole = isRole("parent");
+  /* Marks entry per exam: the server says whether this user may enter results for it
+     (admins always; teachers only for a class/subject they're assigned to) */
+  const [canEnterMarks, setCanEnterMarks] = useState(false);
 
   /* ─── Load ─── */
   useEffect(() => {
     if (examId) loadAll(examId);
-    else { setExam(null); setResults([]); setRoster([]); setEditedResults({}); setServerMetrics(null); }
+    else { setExam(null); setResults([]); setRoster([]); setEditedResults({}); setServerMetrics(null); setCanEnterMarks(false); }
   }, [examId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const loadAll = async (id: string) => {
@@ -65,7 +68,8 @@ export function ExamDetailsDialog({ examId, onOpenChange, onSuccess }: Props) {
     try {
       const [examRes, rosterRes, metricsRes] = await Promise.all([
         getExam(id),
-        canEnterMarks ? getExamClassStudents(id) : Promise.resolve(null),
+        // class roster is staff-only
+        !isViewOnly ? getExamClassStudents(id).catch(() => null) : Promise.resolve(null),
         getExamMetrics(id),
       ]);
 
@@ -74,8 +78,10 @@ export function ExamDetailsDialog({ examId, onOpenChange, onSuccess }: Props) {
       }
 
       if (examRes.success && examRes.data) {
-        const fetchedExam = examRes.data.exam;
-        const fetchedResults = examRes.data.results || [];
+        const data = examRes.data as typeof examRes.data & { can_enter_results?: boolean };
+        const fetchedExam = data.exam;
+        const fetchedResults = data.results || [];
+        setCanEnterMarks(data.can_enter_results ?? (!isViewOnly && isRole("super_admin", "institute_admin", "faculty")));
         setExam(fetchedExam);
         setResults(fetchedResults);
 
@@ -184,6 +190,17 @@ export function ExamDetailsDialog({ examId, onOpenChange, onSuccess }: Props) {
       .map(([grade, count]) => ({ grade, count, fill: GRADE_COLORS[grade] ?? "#6366f1" }));
   }, [serverMetrics]);
 
+  /* Tabs: staff get entry (if allowed) / rank list / analytics; students & parents get
+     their own result + class-level analytics (no other students' names or marks) */
+  type TabDef = { value: string; label: string; icon: typeof Users };
+  const tabs = [
+    canEnterMarks && { value: "entry", label: "Result Entry", icon: Users },
+    isViewOnly && { value: "result", label: isParentRole ? "Child's Result" : "My Result", icon: Award },
+    !isViewOnly && { value: "ranks", label: "Rank List", icon: Trophy },
+    { value: "analysis", label: isViewOnly ? "Class Analytics" : "Analytics", icon: BarChart3 },
+  ].filter((t): t is TabDef => Boolean(t));
+  const defaultTab = canEnterMarks ? "entry" : isViewOnly ? "result" : "ranks";
+
   if (!exam && !loading) return null;
 
   return (
@@ -233,7 +250,7 @@ export function ExamDetailsDialog({ examId, onOpenChange, onSuccess }: Props) {
                       <div className="w-px h-7 bg-border" />
                       <div className="text-center">
                         <div className="text-muted-foreground text-[10px] font-bold uppercase tracking-wider">Students</div>
-                        <div className="font-extrabold">{displayRoster.length || results.length}</div>
+                        <div className="font-extrabold">{isViewOnly ? (serverMetrics?.totalStudents ?? 0) : (displayRoster.length || results.length)}</div>
                       </div>
                     </div>
                     {!canEnterMarks && (
@@ -246,22 +263,15 @@ export function ExamDetailsDialog({ examId, onOpenChange, onSuccess }: Props) {
               </DialogHeader>
             </div>
 
-            <Tabs defaultValue={canEnterMarks ? "entry" : "ranks"} className="flex-1 flex flex-col overflow-hidden">
+            <Tabs defaultValue={defaultTab} className="flex-1 flex flex-col overflow-hidden">
               <div className="px-6 border-b border-border/40 shrink-0">
                 <TabsList className="h-12 bg-transparent gap-4 sm:gap-6">
-                  {[
-                    canEnterMarks && { value: "entry",    label: "Result Entry",   icon: Users },
-                    { value: "ranks",    label: "Rank List",      icon: Trophy },
-                    { value: "analysis", label: "Analytics",      icon: BarChart3 },
-                  ].filter(Boolean).map((t) => (
+                  {tabs.map((t) => (
                     <TabsTrigger key={t.value} value={t.value}
                       className="data-[state=active]:bg-transparent data-[state=active]:shadow-none data-[state=active]:border-b-2 data-[state=active]:border-primary data-[state=active]:text-primary rounded-none px-0 font-medium pb-2 pt-4 flex items-center gap-1.5">
                       <t.icon className="h-4 w-4" />{t.label}
                     </TabsTrigger>
                   ))}
-                  {!canEnterMarks && (
-                    <TabsTrigger value="entry" disabled className="hidden" />
-                  )}
                 </TabsList>
               </div>
 
@@ -279,7 +289,8 @@ export function ExamDetailsDialog({ examId, onOpenChange, onSuccess }: Props) {
                       Save & Calculate
                     </Button>
                   </div>
-                  <ScrollArea className="flex-1">
+                  {/* native scrolling: a Radix ScrollArea can't scroll this wide table sideways on phones */}
+                  <div className="flex-1 min-h-0 overflow-auto">
                     <div className="p-5">
                       {displayRoster.length === 0 ? (
                         <div className="text-center py-12 text-muted-foreground flex flex-col items-center gap-3">
@@ -287,8 +298,8 @@ export function ExamDetailsDialog({ examId, onOpenChange, onSuccess }: Props) {
                           <p className="text-sm">No students enrolled in this class yet.</p>
                         </div>
                       ) : (
-                        <div className="border border-border/50 rounded-xl overflow-hidden shadow-sm">
-                          <Table>
+                        <div className="border border-border/50 rounded-xl overflow-x-auto shadow-sm">
+                          <Table className="min-w-[720px]">
                             <TableHeader className="bg-muted/40 sticky top-0 z-10">
                               <TableRow>
                                 <TableHead className="w-16">Roll</TableHead>
@@ -354,11 +365,118 @@ export function ExamDetailsDialog({ examId, onOpenChange, onSuccess }: Props) {
                         </div>
                       )}
                     </div>
-                  </ScrollArea>
+                  </div>
                 </TabsContent>
               )}
 
-              {/* ══════════════ RANK LIST TAB ══════════════ */}
+              {/* ══════════════ MY / CHILD'S RESULT TAB (students & parents) ══════════════ */}
+              {isViewOnly && (
+                <TabsContent value="result" className="flex-1 data-[state=active]:block overflow-auto m-0 border-none outline-none">
+                  <div className="p-5 space-y-6">
+                    {results.length === 0 ? (
+                      <div className="p-10 text-center rounded-xl border border-dashed border-border flex flex-col items-center gap-3">
+                        <Trophy className="h-10 w-10 text-muted-foreground/30" />
+                        <p className="text-sm text-muted-foreground">
+                          No result yet. Marks for {isParentRole ? "your child" : "you"} haven't been entered for this exam.
+                        </p>
+                      </div>
+                    ) : (
+                      results.map((r) => {
+                        const total = Number(exam.total_marks) || 100;
+                        const marks = Number(r.marks_obtained ?? 0);
+                        const pct = Math.round((marks / total) * 1000) / 10;
+                        const passed = marks >= Number(exam.passing_marks ?? 0);
+                        const own = serverMetrics?.rankList.find(x => x.student_id === r.student_id);
+                        const rank = r.rank ?? own?.rank ?? null;
+                        return (
+                          <div key={r.student_id} className="rounded-2xl border border-border/50 bg-card p-5 shadow-sm">
+                            <div className="flex items-start justify-between gap-3 mb-4">
+                              <div>
+                                <p className="text-[10px] font-bold uppercase tracking-widest text-muted-foreground">
+                                  {isParentRole ? "Child's result" : "Your result"}
+                                </p>
+                                {isParentRole && r.student_name && (
+                                  <p className="font-semibold mt-0.5">
+                                    {r.student_name}{r.roll_number ? <span className="text-muted-foreground font-normal text-sm"> · Roll {r.roll_number}</span> : null}
+                                  </p>
+                                )}
+                              </div>
+                              {r.is_absent ? (
+                                <Badge variant="outline" className="text-xs font-bold">Absent</Badge>
+                              ) : (
+                                <Badge className={cn("text-xs font-bold border",
+                                  passed ? "bg-emerald-500/10 text-emerald-600 border-emerald-200 hover:bg-emerald-500/10" : "bg-rose-500/10 text-rose-600 border-rose-200 hover:bg-rose-500/10")}>
+                                  {passed ? "Pass" : "Fail"}
+                                </Badge>
+                              )}
+                            </div>
+
+                            {r.is_absent ? (
+                              <p className="text-sm text-muted-foreground">Marked absent for this exam, so there are no marks, grade or rank.</p>
+                            ) : (
+                              <>
+                                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                                  <div className="p-3 rounded-xl bg-muted/30 border border-border/40">
+                                    <p className="text-xl font-extrabold leading-none">{marks}<span className="text-sm text-muted-foreground font-semibold">/{total}</span></p>
+                                    <p className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider mt-1.5">Marks</p>
+                                  </div>
+                                  <div className="p-3 rounded-xl bg-muted/30 border border-border/40">
+                                    <p className={cn("text-xl font-extrabold leading-none", pct >= 75 ? "text-emerald-600" : pct >= 50 ? "text-amber-500" : "text-rose-600")}>{pct}%</p>
+                                    <p className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider mt-1.5">Percentage</p>
+                                  </div>
+                                  <div className="p-3 rounded-xl bg-muted/30 border border-border/40">
+                                    <p className="text-xl font-extrabold leading-none" style={r.grade ? { color: GRADE_COLORS[r.grade] ?? undefined } : undefined}>{r.grade || "—"}</p>
+                                    <p className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider mt-1.5">Grade</p>
+                                  </div>
+                                  <div className="p-3 rounded-xl bg-muted/30 border border-border/40">
+                                    <p className="text-xl font-extrabold leading-none">
+                                      {rank ? `#${rank}` : "—"}
+                                      {rank && serverMetrics?.present ? <span className="text-sm text-muted-foreground font-semibold"> of {serverMetrics.present}</span> : null}
+                                    </p>
+                                    <p className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider mt-1.5">Class Rank</p>
+                                  </div>
+                                </div>
+                                <Progress value={Math.min(100, Math.max(0, pct))} className="h-2 mt-4" />
+                              </>
+                            )}
+
+                            {r.remarks && (
+                              <p className="mt-4 text-sm"><span className="font-semibold">Teacher's remarks:</span> {r.remarks}</p>
+                            )}
+                          </div>
+                        );
+                      })
+                    )}
+
+                    {/* Class-level aggregates only — no other student's name or marks */}
+                    {serverMetrics && serverMetrics.present > 0 && (
+                      <div>
+                        <h4 className="text-xs font-bold uppercase tracking-widest text-muted-foreground mb-3">Class summary</h4>
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                          {[
+                            { label: "Class Average", value: `${serverMetrics.avg}`, sub: `/ ${exam.total_marks}`, icon: Sigma, color: "text-blue-600", bg: "bg-blue-500/10" },
+                            { label: "Highest", value: `${serverMetrics.highest}`, sub: `/ ${exam.total_marks}`, icon: Award, color: "text-emerald-600", bg: "bg-emerald-500/10" },
+                            { label: "Pass %", value: `${serverMetrics.passPercentage}%`, sub: `${serverMetrics.passed}/${serverMetrics.present} passed`, icon: GraduationCap, color: "text-green-600", bg: "bg-green-500/10" },
+                            { label: "Appeared", value: `${serverMetrics.present}`, sub: serverMetrics.absent ? `${serverMetrics.absent} absent` : null, icon: Users, color: "text-violet-600", bg: "bg-violet-500/10" },
+                          ].map(({ label, value, sub, icon: Icon, color, bg }) => (
+                            <div key={label} className="p-3 rounded-xl border border-border/50 bg-card shadow-sm">
+                              <div className={cn("p-1.5 rounded-lg w-fit mb-2", bg)}>
+                                <Icon className={cn("h-3.5 w-3.5", color)} />
+                              </div>
+                              <p className={cn("text-xl font-extrabold leading-none", color)}>{value}</p>
+                              {sub && <p className="text-[10px] text-muted-foreground mt-0.5">{sub}</p>}
+                              <p className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider mt-1">{label}</p>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </TabsContent>
+              )}
+
+              {/* ══════════════ RANK LIST TAB (staff) ══════════════ */}
+              {!isViewOnly && (
               <TabsContent value="ranks" className="flex-1 data-[state=active]:flex data-[state=active]:flex-col overflow-hidden m-0 border-none outline-none">
                 <div className="px-6 py-3 bg-muted/20 border-b border-border/40 shrink-0 flex items-center justify-between">
                   <span className="text-xs text-muted-foreground flex items-center gap-1.5">
@@ -368,7 +486,7 @@ export function ExamDetailsDialog({ examId, onOpenChange, onSuccess }: Props) {
                     {serverMetrics?.present ?? 0} ranked
                   </Badge>
                 </div>
-                <ScrollArea className="flex-1">
+                <div className="flex-1 min-h-0 overflow-auto">
                   <div className="p-5">
                     {!serverMetrics || serverMetrics.rankList.length === 0 ? (
                       <div className="text-center py-16 flex flex-col items-center gap-3 text-muted-foreground">
@@ -376,8 +494,8 @@ export function ExamDetailsDialog({ examId, onOpenChange, onSuccess }: Props) {
                         <p className="text-sm">No results entered yet{canEnterMarks ? " — go to Result Entry to add marks." : "."}</p>
                       </div>
                     ) : (
-                      <div className="border border-border/50 rounded-xl overflow-hidden shadow-sm">
-                        <Table>
+                      <div className="border border-border/50 rounded-xl overflow-x-auto shadow-sm">
+                        <Table className="min-w-[640px]">
                           <TableHeader className="bg-muted/40">
                             <TableRow>
                               <TableHead className="w-16 text-center">Rank</TableHead>
@@ -433,8 +551,9 @@ export function ExamDetailsDialog({ examId, onOpenChange, onSuccess }: Props) {
                       </div>
                     )}
                   </div>
-                </ScrollArea>
+                </div>
               </TabsContent>
+              )}
 
               {/* ══════════════ ANALYTICS TAB ══════════════ */}
               <TabsContent value="analysis" className="flex-1 data-[state=active]:block overflow-auto m-0 border-none outline-none">
@@ -529,9 +648,9 @@ export function ExamDetailsDialog({ examId, onOpenChange, onSuccess }: Props) {
                         </div>
                       </div>
 
-                      {/* Rank list with percentile (client-computed) */}
-                      {serverMetrics.rankList.length > 0 && (
-                        <div className="border border-border/50 rounded-xl overflow-hidden shadow-sm">
+                      {/* Per-student rank & percentile report — staff only */}
+                      {!isViewOnly && serverMetrics.rankList.length > 0 && (
+                        <div className="border border-border/50 rounded-xl overflow-x-auto shadow-sm">
                           <div className="px-4 py-3 bg-muted/30 border-b border-border/40 flex items-center gap-2">
                             <Trophy className="h-4 w-4 text-amber-500" />
                             <span className="text-sm font-bold">Full Rank &amp; Percentile Report</span>

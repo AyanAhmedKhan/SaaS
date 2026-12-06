@@ -16,14 +16,18 @@ import { AssignmentManagement } from "@/components/teacher/AssignmentManagement"
 
 interface AssignedClass {
     class_id: string;
+    subject_id: string | null;
     class_name: string;
     section: string;
     subject_name: string | null;
+    is_class_teacher?: boolean;
     student_count: number;
 }
 
+/** Today's attendance per class + subject (subject_id null = general register) */
 interface TodayAttendance {
     class_id: string;
+    subject_id: string | null;
     class_name: string;
     present: number;
     absent: number;
@@ -51,7 +55,14 @@ interface TeacherDashboardData {
     assignedClasses: AssignedClass[];
     todayAttendance: TodayAttendance[];
     upcomingAssignments: UpcomingAssignment[];
+    /** All published assignments due from today (the list above is capped) */
+    activeAssignmentCount?: number;
     recentNotices: Notice[];
+}
+
+/** Has this class + subject's register been marked today? */
+function isMarkedToday(cls: AssignedClass, today: TodayAttendance[] | undefined): boolean {
+    return !!today?.some(a => a.class_id === cls.class_id && (a.subject_id ?? null) === (cls.subject_id ?? null));
 }
 
 export default function TeacherDashboard() {
@@ -125,7 +136,11 @@ export default function TeacherDashboard() {
 
     const firstName = user?.name?.split(" ")[0] || "Teacher";
     const todayLabel = new Date().toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
-    const pendingAttendance = data?.assignedClasses?.length ? data.assignedClasses.length - (data?.todayAttendance?.length || 0) : 0;
+    const assignedCount = data?.assignedClasses?.length || 0;
+    const markedCount = data?.assignedClasses?.filter(c => isMarkedToday(c, data?.todayAttendance)).length || 0;
+    const pendingAttendance = assignedCount - markedCount;
+    const isClassTeacher = !!data?.assignedClasses?.some(c => c.is_class_teacher);
+    const activeAssignments = data?.activeAssignmentCount ?? data?.upcomingAssignments?.length ?? 0;
 
     return (
         <DashboardLayout>
@@ -144,13 +159,11 @@ export default function TeacherDashboard() {
                                 {getGreeting()}, {firstName}!
                             </h1>
                             <div className="flex items-center gap-1.5 flex-wrap">
-                                <Badge variant="secondary" className="text-[10px] sm:text-xs">
-                                    {(data?.assignedClasses?.some(c => !c.subject_name) && data?.assignedClasses?.some(c => c.subject_name))
-                                        ? 'Class & Subject Teacher'
-                                        : (user?.role === 'faculty' || data?.assignedClasses?.some(c => !c.subject_name))
-                                            ? 'Class Teacher'
-                                            : 'Subject Teacher'}
-                                </Badge>
+                                {assignedCount > 0 && (
+                                    <Badge variant="secondary" className="text-[10px] sm:text-xs">
+                                        {isClassTeacher ? 'Class & Subject Teacher' : 'Subject Teacher'}
+                                    </Badge>
+                                )}
                             </div>
                         </div>
                         <div className="flex items-center gap-2">
@@ -184,7 +197,7 @@ export default function TeacherDashboard() {
                             <div className={cn("p-2 sm:p-3 rounded-xl mb-2 sm:mb-3", pendingAttendance > 0 ? "bg-amber-500/10" : "bg-green-500/10")}>
                                 <CheckCircle2 className={cn("h-5 w-5 sm:h-6 sm:w-6", pendingAttendance > 0 ? "text-amber-500" : "text-green-500")} />
                             </div>
-                            <h3 className="text-xl sm:text-2xl font-bold">{data?.todayAttendance?.length || 0}/{data?.assignedClasses?.length || 0}</h3>
+                            <h3 className="text-xl sm:text-2xl font-bold">{markedCount}/{assignedCount}</h3>
                             <p className="text-xs sm:text-sm text-muted-foreground">Attendance Marked</p>
                         </CardContent>
                     </Card>
@@ -194,7 +207,7 @@ export default function TeacherDashboard() {
                             <div className="p-2 sm:p-3 bg-blue-500/10 rounded-xl mb-2 sm:mb-3">
                                 <ClipboardList className="h-5 w-5 sm:h-6 sm:w-6 text-blue-500" />
                             </div>
-                            <h3 className="text-xl sm:text-2xl font-bold">{data?.upcomingAssignments?.length || 0}</h3>
+                            <h3 className="text-xl sm:text-2xl font-bold">{activeAssignments}</h3>
                             <p className="text-xs sm:text-sm text-muted-foreground">Active Assignments</p>
                         </CardContent>
                     </Card>
@@ -233,12 +246,14 @@ export default function TeacherDashboard() {
                             ) : (
                                 <div className="space-y-2">
                                     {data?.assignedClasses?.map((cls, idx) => {
-                                        const attendanceTaken = data?.todayAttendance?.find(a => a.class_id === cls.class_id);
+                                        const attendanceTaken = isMarkedToday(cls, data?.todayAttendance);
                                         return (
-                                            <div key={`${cls.class_id}-${idx}`} className="flex items-center justify-between p-3 rounded-lg border border-border/50 bg-card hover:bg-accent/5 transition-colors">
+                                            <div key={`${cls.class_id}-${cls.subject_id ?? 'general'}-${idx}`} className="flex items-center justify-between p-3 rounded-lg border border-border/50 bg-card hover:bg-accent/5 transition-colors">
                                                 <div>
                                                     <p className="font-semibold text-sm sm:text-base">{cls.class_name} {cls.section}</p>
-                                                    <p className="text-xs text-muted-foreground">{cls.subject_name || 'Class Teacher'} • {cls.student_count} Students</p>
+                                                    <p className="text-xs text-muted-foreground">
+                                                        {cls.subject_name || 'General'}{cls.is_class_teacher ? ' • Class Teacher' : ''} • {cls.student_count} Students
+                                                    </p>
                                                 </div>
                                                 <div>
                                                     {attendanceTaken ? (
@@ -303,7 +318,7 @@ export default function TeacherDashboard() {
                     </Card>
 
                     <div className="col-span-1 lg:col-span-2 mt-4 sm:mt-6">
-                        <NoticeBoard notices={data?.recentNotices?.map(n => ({ ...n, date: n.date || n.created_at || new Date().toISOString() })) as React.ComponentProps<typeof NoticeBoard>['notices']} />
+                        <NoticeBoard notices={data?.recentNotices?.map(n => ({ ...n, date: n.date || n.created_at || new Date().toISOString() })) as unknown as React.ComponentProps<typeof NoticeBoard>['notices']} />
                     </div>
                 </div>
 

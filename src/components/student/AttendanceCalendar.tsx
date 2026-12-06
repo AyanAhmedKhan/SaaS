@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useCallback } from "react";
+import { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -79,6 +79,7 @@ export function AttendanceCalendar({ studentId, classId }: AttendanceCalendarPro
   const { isRole } = useAuth();
   const { toast } = useToast();
   const isAdmin = isRole("institute_admin", "super_admin");
+  const isParent = isRole("parent");
 
   const [year, setYear] = useState(today.getFullYear());
   const [month, setMonth] = useState(today.getMonth() + 1);
@@ -102,7 +103,20 @@ export function AttendanceCalendar({ studentId, classId }: AttendanceCalendarPro
   const [selectedDayDetails, setSelectedDayDetails] = useState<{ day: number; records: RawRecord[] } | null>(null);
 
   /* ─── Fetch attendance + holidays (independent so one failure doesn't block the other) ─── */
+  // Each fetch gets an id; a response that arrives after a newer fetch started (e.g. the first
+  // fetch without student_id resolving after the child-specific one) is ignored.
+  const requestIdRef = useRef(0);
   const fetchData = useCallback(async () => {
+    const requestId = ++requestIdRef.current;
+    const isStale = () => requestId !== requestIdRef.current;
+
+    // A parent has several children: wait until the page tells us which one
+    if (isParent && !studentId) {
+      setRecords([]);
+      setLoading(false);
+      return;
+    }
+
     setLoading(true);
     const params: Record<string, string> = {
       year: String(year),
@@ -112,32 +126,34 @@ export function AttendanceCalendar({ studentId, classId }: AttendanceCalendarPro
     if (classId) params.class_id = classId;
 
     // Fetch attendance records
+    let nextRecords: RawRecord[] = [];
     try {
       const attRes = await getAttendanceMonthly(params);
       if (attRes.success && attRes.data) {
         const data = attRes.data as unknown as { records: RawRecord[] };
-        setRecords(data.records || []);
-      } else {
-        setRecords([]);
+        nextRecords = data.records || [];
       }
     } catch {
-      setRecords([]);
+      nextRecords = [];
     }
+    if (isStale()) return;
+    setRecords(nextRecords);
 
     // Fetch holidays (independent — don't let failure break attendance)
+    let nextHolidays: Holiday[] = [];
     try {
       const holRes = await getHolidays({ year: String(year), month: String(month) });
       if (holRes.success && holRes.data) {
-        setHolidays(holRes.data.holidays || []);
-      } else {
-        setHolidays([]);
+        nextHolidays = holRes.data.holidays || [];
       }
     } catch {
-      setHolidays([]);
+      nextHolidays = [];
     }
+    if (isStale()) return;
+    setHolidays(nextHolidays);
 
     setLoading(false);
-  }, [year, month, studentId, classId]);
+  }, [year, month, studentId, classId, isParent]);
 
   useEffect(() => {
     fetchData();
