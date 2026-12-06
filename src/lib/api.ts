@@ -370,8 +370,32 @@ export async function getMyStudentProfile() {
   return api.get('/students/me/profile');
 }
 
-export async function createStudent(data: Partial<Student>) {
-  return api.post<{ student: Student }>('/students', data);
+export interface StudentCredentials {
+  /** Whose login this is (defaults to student) */
+  role?: 'student' | 'parent' | 'faculty';
+  name: string;
+  login_id: string | null;
+  password: string | null;
+  created?: boolean;
+  phone?: string | null;
+  parent_phone?: string | null;
+  parent_login?: { login_id: string; password: string | null; existing: boolean } | null;
+  roll_number?: string;
+  note?: string | null;
+}
+
+export async function createStudent(data: Partial<Student> & { create_login?: boolean; password?: string }) {
+  return api.post<{ student: Student; credentials: StudentCredentials | null }>('/students', data);
+}
+
+/** Create the student's (or, with target 'parent', the parent's) login, or set a new generated password. */
+export async function createStudentLogin(id: string, target: 'student' | 'parent' = 'student') {
+  return api.post<{ credentials: StudentCredentials }>(`/students/${id}/login`, { target });
+}
+
+/** Create the teacher's login, or set a new generated password. */
+export async function createTeacherLogin(id: string) {
+  return api.post<{ credentials: StudentCredentials }>(`/teachers/${id}/login`, {});
 }
 
 export async function updateStudent(id: string, data: Partial<Student>) {
@@ -941,8 +965,13 @@ export async function bulkPromoteStudents(id: string, data: { to_academic_year_i
   return api.post(`/academic-years/${id}/promote`, data);
 }
 
-export async function bulkCreateStudents(data: { students: Partial<Student>[] }) {
-  return api.post<{ message: string; errors: unknown[] }>('/students/bulk', data);
+export interface BulkCredentialRow {
+  name: string; roll_number: string; login_id: string | null; password: string | null; note: string | null;
+  phone: string | null; parent_phone: string | null; parent_login_id: string | null; parent_password: string | null;
+}
+
+export async function bulkCreateStudents(data: { students: Record<string, unknown>[]; create_logins?: boolean }) {
+  return api.post<{ message: string; errors: { row: number; error: string }[]; credentials: BulkCredentialRow[] }>('/students/bulk', data);
 }
 
 // TIMETABLE API

@@ -209,6 +209,9 @@ export async function createSchema() {
       END $$;
     `);
 
+    // Accounts whose password was set by an admin must choose their own at next login
+    await query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS must_change_password BOOLEAN DEFAULT false`);
+
     // ── DEFERRED FK CONSTRAINTS (tables referenced after creation) ──
     await query(`
       DO $$ BEGIN

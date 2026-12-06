@@ -1,4 +1,6 @@
 import { useState, useEffect } from "react";
+import { CredentialsDialog } from "@/components/student/CredentialsDialog";
+import type { StudentCredentials } from "@/lib/api";
 import {
     User,
     Mail,
@@ -84,7 +86,7 @@ const INITIAL_FORM: FormData = {
     parent_name: "",
     parent_email: "",
     parent_phone: "",
-    create_login: false,
+    create_login: true,
     password: "",
 };
 
@@ -99,6 +101,7 @@ export function AddStudentDialog({ onSuccess }: AddStudentDialogProps) {
     const [isSubmitting, setIsSubmitting] = useState(false);
     const [showPassword, setShowPassword] = useState(false);
     const [classes, setClasses] = useState<ClassType[]>([]);
+    const [credentials, setCredentials] = useState<StudentCredentials | null>(null);
     const { toast } = useToast();
 
     useEffect(() => {
@@ -141,12 +144,8 @@ export function AddStudentDialog({ onSuccess }: AddStudentDialogProps) {
             newErrors.parent_email = "Please enter a valid parent email";
         }
 
-        if (form.create_login) {
-            if (!form.password) {
-                newErrors.password = "Password is required when creating login";
-            } else if (form.password.length < 8) {
-                newErrors.password = "Password must be at least 8 characters";
-            }
+        if (form.create_login && form.password && form.password.length < 8) {
+            newErrors.password = "Password must be at least 8 characters (or leave blank for the default)";
         }
 
         setErrors(newErrors);
@@ -193,12 +192,13 @@ export function AddStudentDialog({ onSuccess }: AddStudentDialogProps) {
             if (form.parent_phone) payload.parent_phone = form.parent_phone.trim();
             if (form.create_login) {
                 payload.create_login = true;
-                payload.password = form.password;
+                if (form.password) payload.password = form.password; // blank = default rule on the server
             }
 
             const res = await createStudent(payload as any);
 
             if (res.success) {
+                if (res.data?.credentials) setCredentials(res.data.credentials);
                 toast({
                     title: "Student Created",
                     description: `${form.name} has been enrolled successfully.`,
@@ -247,6 +247,8 @@ export function AddStudentDialog({ onSuccess }: AddStudentDialogProps) {
     );
 
     return (
+        <>
+        <CredentialsDialog open={!!credentials} onOpenChange={(o) => { if (!o) setCredentials(null); }} credentials={credentials} />
         <Dialog
             open={open}
             onOpenChange={(val) => {
@@ -582,22 +584,23 @@ export function AddStudentDialog({ onSuccess }: AddStudentDialogProps) {
                                             <div className="bg-blue-500/10 text-blue-700 dark:text-blue-300 p-3 rounded-lg text-xs flex items-start gap-2">
                                                 <Info className="h-4 w-4 mt-0.5 shrink-0" />
                                                 <p>
-                                                    A student user account will be created with the email
-                                                    and password below. The student can log in to access
-                                                    their dashboard, assignments, and grades.
-                                                    {form.parent_email && " A parent account will also be created."}
+                                                    Login ID is the student's email. Leave the password blank to use the
+                                                    default: <span className="font-medium">first name + date of birth (DDMMYYYY)</span>,
+                                                    e.g. rahul15082010 (no DOB: first name + father's first name, e.g. rahulsuresh).
+                                                    You'll see it after saving, and the student must set their own password at first login.
+                                                    {form.parent_email && " The parent logs in with the parent email and the same password."}
                                                 </p>
                                             </div>
 
                                             <div>
                                                 <Label htmlFor="student-password" className="text-sm font-medium">
-                                                    Password <span className="text-destructive">*</span>
+                                                    Password
                                                 </Label>
                                                 <div className="relative mt-1.5">
                                                     <Input
                                                         id="student-password"
                                                         type={showPassword ? "text" : "password"}
-                                                        placeholder="Minimum 8 characters"
+                                                        placeholder="Blank = default (first name + DOB)"
                                                         value={form.password}
                                                         onChange={(e) => updateField("password", e.target.value)}
                                                         className={`rounded-lg pr-10 ${errors.password ? "border-destructive focus-visible:ring-destructive/30" : ""}`}
@@ -622,7 +625,7 @@ export function AddStudentDialog({ onSuccess }: AddStudentDialogProps) {
                                     ) : (
                                         <p className="text-xs text-muted-foreground bg-muted/50 p-3 rounded-lg">
                                             No login will be created. You can create one later from the
-                                            student's profile.
+                                            student's menu: Login &amp; Password.
                                         </p>
                                     )}
                                 </div>
@@ -665,5 +668,6 @@ export function AddStudentDialog({ onSuccess }: AddStudentDialogProps) {
                 </DialogFooter>
             </DialogContent>
         </Dialog>
+        </>
     );
 }

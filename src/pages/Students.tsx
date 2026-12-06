@@ -22,8 +22,10 @@ import {
 import { Checkbox } from "@/components/ui/checkbox";
 import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
-import { getStudents, getClasses, updateStudent, deleteStudent } from "@/lib/api";
+import { getStudents, getClasses, updateStudent, deleteStudent, createStudentLogin, type StudentCredentials } from "@/lib/api";
 import { ConfirmDeleteDialog } from "@/components/ConfirmDeleteDialog";
+import { CredentialsDialog } from "@/components/student/CredentialsDialog";
+import { StudentLoginHelp } from "@/components/student/StudentLoginHelp";
 import { useAuth } from "@/contexts/AuthContext";
 import { useToast } from "@/hooks/use-toast";
 import { InstituteSelector } from "@/components/InstituteSelector";
@@ -55,6 +57,23 @@ export default function Students() {
   const [reportsStudent, setReportsStudent] = useState<Student | null>(null);
   const [linkParentStudent, setLinkParentStudent] = useState<Student | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Student | null>(null);
+  const [credentials, setCredentials] = useState<StudentCredentials | null>(null);
+
+  // Create a login for the student, or set a new password, and show it to share
+  const handleLoginAccess = async (student: Student, target: 'student' | 'parent' = 'student') => {
+    const hasLogin = target === 'parent' ? !!student.parent_id : !!student.user_id;
+    const who = target === 'parent' ? `${student.name}'s parent` : student.name;
+    if (hasLogin && !window.confirm(`Set a new password for ${who}? The current password will stop working.`)) return;
+    try {
+      const res = await createStudentLogin(student.id, target);
+      if (res.success && res.data?.credentials) {
+        setCredentials(res.data.credentials);
+        if (!hasLogin) fetchData();
+      }
+    } catch (err) {
+      toast({ title: "Couldn't set up the login", description: err instanceof Error ? err.message : "Please try again.", variant: "destructive" });
+    }
+  };
   const [aiToggleLoading, setAiToggleLoading] = useState<Record<string, boolean>>({});
   const { toast } = useToast();
 
@@ -180,7 +199,7 @@ export default function Students() {
               Manage student profiles, attendance, and academic performance.
             </p>
           </div>
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-2 sm:gap-3">
             {isSuperAdmin && (
               <InstituteSelector
                 selectedInstituteId={selectedInstituteId}
@@ -189,6 +208,7 @@ export default function Students() {
             )}
             {canCreate && (!isSuperAdmin || selectedInstituteId) && (
               <>
+                <StudentLoginHelp />
                 <BulkImportDialog onSuccess={fetchData} />
                 <AddStudentDialog onSuccess={fetchData} />
               </>
@@ -323,6 +343,16 @@ export default function Students() {
                         <DropdownMenuItem onClick={() => setAttendanceStudent(student)}>View Attendance</DropdownMenuItem>
                         <DropdownMenuItem onClick={() => setReportsStudent(student)}>View Reports</DropdownMenuItem>
                         {isRole('institute_admin', 'super_admin') && (
+                          <DropdownMenuItem onClick={() => handleLoginAccess(student)}>
+                            {student.user_id ? 'Login & Password (reset)' : 'Login & Password (create)'}
+                          </DropdownMenuItem>
+                        )}
+                        {isRole('institute_admin', 'super_admin') && (student.parent_id || student.parent_email) && (
+                          <DropdownMenuItem onClick={() => handleLoginAccess(student, 'parent')}>
+                            {student.parent_id ? 'Parent Login & Password (reset)' : 'Parent Login & Password (create)'}
+                          </DropdownMenuItem>
+                        )}
+                        {isRole('institute_admin', 'super_admin') && (
                           <DropdownMenuItem onClick={() => setLinkParentStudent(student)}>
                             {student.parent_id ? 'Manage Parent Link' : 'Link Parent'}
                           </DropdownMenuItem>
@@ -417,6 +447,7 @@ export default function Students() {
           onSuccess={() => { setLinkParentStudent(null); fetchData(); }}
         />
       )}
+      <CredentialsDialog open={!!credentials} onOpenChange={(o) => { if (!o) setCredentials(null); }} credentials={credentials} />
       <ConfirmDeleteDialog
         open={!!deleteTarget}
         onOpenChange={(open) => { if (!open) setDeleteTarget(null); }}

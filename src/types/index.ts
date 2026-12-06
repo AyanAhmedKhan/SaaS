@@ -11,6 +11,8 @@ export interface User {
   phone?: string;
   institute_id?: string;
   is_active?: boolean;
+  /** Password was set by the admin; the user must choose their own before continuing */
+  must_change_password?: boolean;
 }
 
 export interface Institute {

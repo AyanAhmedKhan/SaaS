@@ -36,8 +36,8 @@ export function errorHandler(err, req, res, _next) {
                 ? "This can't be deleted because other records still use it (e.g. exams, attendance, fees or payments)."
                 : 'A linked record (class, subject, student, ...) was not found.'],
             '23502': [400, 'A required field is missing.'],
-            '22007': [400, 'Invalid date. Use the date picker or YYYY-MM-DD.'],
-            '22008': [400, 'Invalid date. Use the date picker or YYYY-MM-DD.'],
+            '22007': [400, 'Invalid date. Please pick the date again.'],
+            '22008': [400, 'Invalid date. Please pick the date again.'],
             '22P02': [400, 'Invalid value in one of the fields.'],
             '23514': [400, 'One of the values is not allowed.'],
         };

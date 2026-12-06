@@ -13,6 +13,8 @@ interface AuthContextType {
   institute: AuthUser['institute'] | null;
   hasModule: (module: string) => boolean;
   isRole: (...roles: UserRole[]) => boolean;
+  /** Call after the user sets their own password (clears the first-login prompt) */
+  markPasswordChanged: () => void;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
@@ -147,6 +149,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       user, login, register, logout,
       isAuthenticated: !!user, isLoading,
       institute, hasModule, isRole,
+      markPasswordChanged: () => setUser(u => (u ? { ...u, must_change_password: false } : u)),
     }}>
       {children}
     </AuthContext.Provider>

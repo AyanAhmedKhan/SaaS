@@ -73,7 +73,8 @@ app.use(express.urlencoded({ extended: true }));
 // ── Rate limiting (scalable for 10K users) ──
 const limiter = rateLimit({
     windowMs: 15 * 60 * 1000, // 15 minutes
-    max: 1000, // 1000 requests per 15 min per IP
+    // A whole batch of students on the institute Wi-Fi shares one public IP
+    max: 6000,
     standardHeaders: true,
     legacyHeaders: false,
     message: {
@@ -86,7 +87,9 @@ app.use('/api/', limiter);
 // Stricter rate limit for auth
 const authLimiter = rateLimit({
     windowMs: 15 * 60 * 1000,
-    max: 50,
+    max: 60,
+    // Count only failed attempts, so a class logging in together from one Wi-Fi isn't blocked
+    skipSuccessfulRequests: true,
     message: {
         success: false,
         error: { message: 'Too many login attempts, please try again later.', code: 'RATE_LIMITED' },
